@@ -20,8 +20,10 @@ export class Main extends Laya.Script {
     const g = globalThis as any;
     if (typeof g.document !== "undefined") {
       const el = g.document.getElementById("splash");
-      if (el && el.parentElement) {
-        el.parentElement.removeChild(el);
+      if (el) {
+        el.style.display = "none";
+        el.style.pointerEvents = "none";
+        el.style.opacity = "0";
       }
     }
   }

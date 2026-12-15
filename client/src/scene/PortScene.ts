@@ -165,20 +165,20 @@ export class PortScene {
     const goldMat = new Laya.BlinnPhongMaterial();
     goldMat.albedoColor = new Laya.Color(0.84, 0.68, 0.24, 1);
 
-    for (const tx of [-4.2, 4.2]) {
-      const tower = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(1.5, 2.2, 1.5), "QinTower");
+    for (const tx of [-3.6, 3.6]) {
+      const tower = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(1.2, 1.9, 1.2), "QinTower");
       tower.meshRenderer.material = earthMat;
-      tower.transform.position = new Laya.Vector3(tx, 1.4, -7.8);
+      tower.transform.position = new Laya.Vector3(tx, 1.05, -4.6);
       this.scene.addChild(tower);
 
-      const roof = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(2.1, 0.35, 2.1), "QinRoof");
+      const roof = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(1.7, 0.3, 1.7), "QinRoof");
       roof.meshRenderer.material = roofMat;
-      roof.transform.position = new Laya.Vector3(tx, 2.65, -7.8);
+      roof.transform.position = new Laya.Vector3(tx, 2.15, -4.6);
       this.scene.addChild(roof);
 
-      const lantern = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.26, 0.36, 0.26), "Lantern");
+      const lantern = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.24, 0.32, 0.24), "Lantern");
       lantern.meshRenderer.material = goldMat;
-      lantern.transform.position = new Laya.Vector3(tx, 2.2, -6.95);
+      lantern.transform.position = new Laya.Vector3(tx, 1.78, -3.9);
       this.scene.addChild(lantern);
     }
 
@@ -264,13 +264,14 @@ export class PortScene {
     hull.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y / 2, 0);
     root.addChild(hull);
 
-    // Symmetrical pointed Qin bow
+    // Symmetrical pointed Qin bow lowered slightly below deck top to eliminate Z-fighting completely
     const bowMat = new Laya.BlinnPhongMaterial();
     bowMat.albedoColor = new Laya.Color(0.56, 0.15, 0.13, 1);
-    const bowSide = hullW / Math.SQRT2;
-    const bow = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(bowSide, DECK_BASE_Y, bowSide), "Bow");
+    const bowSide = (hullW - 0.06) / Math.SQRT2;
+    const bowH = DECK_BASE_Y - 0.06;
+    const bow = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(bowSide, bowH, bowSide), "Bow");
     bow.meshRenderer.material = bowMat;
-    bow.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y / 2, -hullL / 2);
+    bow.transform.localPosition = new Laya.Vector3(0, bowH / 2, -hullL / 2);
     bow.transform.localRotationEuler = new Laya.Vector3(0, 45, 0);
     root.addChild(bow);
 

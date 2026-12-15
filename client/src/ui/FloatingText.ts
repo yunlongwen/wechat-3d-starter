@@ -17,6 +17,9 @@ export class FloatingTextManager {
   }
 
   spawn(text: string, x: number, y: number, color = "#f2c94c", fontSize = 16): void {
+    // Stagger concurrent floating texts vertically to prevent overlap
+    const activeRecent = this.items.filter((it) => it.elapsed < 0.45).length;
+    const staggeredY = y - activeRecent * 28;
     const label = new Laya.Text();
     label.text = text;
     label.fontSize = fontSize;
@@ -26,9 +29,9 @@ export class FloatingTextManager {
     label.strokeColor = "#1a1410";
     label.align = "center";
     label.size(240, 28);
-    label.pos(x - 120, y);
+    label.pos(x - 120, staggeredY);
     this.layer.addChild(label);
-    this.items.push({ label, elapsed: 0, duration: 1.05, startY: y });
+    this.items.push({ label, elapsed: 0, duration: 1.05, startY: staggeredY });
   }
 
   update(dtSec: number): void {

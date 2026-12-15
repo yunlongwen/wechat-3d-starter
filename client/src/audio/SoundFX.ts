@@ -53,6 +53,14 @@ export class SoundFX {
   private getAudioContext(): any {
     if (this.audioCtx) return this.audioCtx;
     const g = globalThis as any;
+    if (typeof g.wx !== "undefined" && typeof g.wx.createWebAudioContext === "function") {
+      try {
+        this.audioCtx = g.wx.createWebAudioContext();
+        return this.audioCtx;
+      } catch {
+        // fallback below
+      }
+    }
     const Ctor = g.AudioContext || g.webkitAudioContext;
     if (!Ctor) return null;
     try {
