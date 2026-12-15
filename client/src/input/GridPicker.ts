@@ -80,7 +80,13 @@ export function findValidOrigins(
 export class ViewportController {
   readonly totalLayers: number;
   readonly maxYawDeg = 35;
+  readonly minPitchDeg = 22;
+  readonly maxPitchDeg = 68;
+  readonly minDistance = 5.8;
+  readonly maxDistance = 15.5;
   yawDeg = 0;
+  pitchDeg = 42;
+  distance = 10.4;
   activeLayer: number | null = null;
 
   constructor(totalLayers: number) {
@@ -90,6 +96,29 @@ export class ViewportController {
   dragYaw(deltaDeg: number): number {
     this.yawDeg = Math.max(-this.maxYawDeg, Math.min(this.maxYawDeg, this.yawDeg + deltaDeg));
     return this.yawDeg;
+  }
+
+  orbitFree(deltaYawDeg: number, deltaPitchDeg: number): { yawDeg: number; pitchDeg: number } {
+    this.yawDeg = ((this.yawDeg + deltaYawDeg + 540) % 360) - 180;
+    this.dragPitch(deltaPitchDeg);
+    return { yawDeg: this.yawDeg, pitchDeg: this.pitchDeg };
+  }
+
+  dragPitch(deltaDeg: number): number {
+    this.pitchDeg = Math.max(this.minPitchDeg, Math.min(this.maxPitchDeg, this.pitchDeg + deltaDeg));
+    return this.pitchDeg;
+  }
+
+  zoomByFactor(scaleRatio: number): number {
+    if (!Number.isFinite(scaleRatio) || scaleRatio <= 0) return this.distance;
+    const next = this.distance / scaleRatio;
+    this.distance = Math.max(this.minDistance, Math.min(this.maxDistance, Math.round(next * 100) / 100));
+    return this.distance;
+  }
+
+  zoomStep(delta: number): number {
+    this.distance = Math.max(this.minDistance, Math.min(this.maxDistance, Math.round((this.distance + delta) * 100) / 100));
+    return this.distance;
   }
 
   cycleLayer(): number | null {

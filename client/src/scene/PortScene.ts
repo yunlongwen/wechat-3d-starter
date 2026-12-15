@@ -23,13 +23,20 @@ const DECK_BASE_Y = 0.45;
 
 const REJECT_CN: Record<PlacementRejectReason, string> = {
   out_of_bounds: "超出船舱边界",
-  overlap: "该格已有货件占格",
-  unsupported: "悬空！下方缺少支撑",
-  crushes_fragile: "重货不可压在易碎品上！",
+  overlap: "已有货件占格",
+  unsupported: "下方悬空无支撑",
+  crushes_fragile: "重货不可压易碎品！",
 };
 
-interface PopAnim {
+interface DropAnim {
   node: Laya.Sprite3D;
+  targetPos: Laya.Vector3;
+  elapsed: number;
+  duration: number;
+}
+
+interface RippleAnim {
+  node: Laya.MeshSprite3D;
   elapsed: number;
   duration: number;
 }
@@ -40,11 +47,15 @@ export class PortScene {
   private readonly store = new SaveStore();
   private readonly sfx = new SoundFX();
   private readonly catalog = new Map<string, CargoDefinition>();
+  private readonly prefabs = new Map<string, Laya.Prefab>();
 
   private boatRoot: Laya.Sprite3D | null = null;
   private cargoLayer: Laya.Sprite3D | null = null;
   private previewLayer: Laya.Sprite3D | null = null;
-  private qinBannerNode: Laya.Sprite3D | null = null;
+  private dragGhostNode: Laya.Sprite3D | null = null;
+  private rippleLayer: Laya.Sprite3D | null = null;
+  private warnLeftBar: Laya.MeshSprite3D | null = null;
+  private warnRightBar: Laya.MeshSprite3D | null = null;
 
   private uiRoot!: Laya.Sprite;
   private hud!: HudPanel;
@@ -66,17 +77,25 @@ export class PortScene {
   private previewRejectReason: PlacementRejectReason | null = null;
   private currentTilt: TiltAngles = { rollDeg: 0, pitchDeg: 0 };
 
-  private pointerDownPos: { x: number; y: number } | null = null;
-  private isDraggingCamera = false;
+  // Direct cargo drag state & multi-touch camera state
+  private isDraggingCargo = false;
+  private dragStartStageY = 0;
+  private activeTouches = new Map<number, { x: number; y: number }>();
+  private lastPinchDist: number | null = null;
+  private orbitPointerId: number | null = null;
+  private orbitLastPos: { x: number; y: number } | null = null;
+  private orbitMoved = false;
+
   private lastSynergyCount = 0;
   private lastMoisturePenalty = 0;
-  private tutorialStep = 0;
-
   private animTime = 0;
   private bobImpulse = 0;
+  private tiltImpulseRoll = 0;
   private departingTimer = -1;
-  private popAnims: PopAnim[] = [];
+  private dropAnims: DropAnim[] = [];
+  private ripples: RippleAnim[] = [];
   private latestPlacedId: string | null = null;
+  private assetsLoaded = false;
 
   constructor(scene: Laya.Scene3D, camera: Laya.Camera) {
     this.scene = scene;
@@ -93,13 +112,35 @@ export class PortScene {
     this.bindInput();
     Laya.stage.on(Laya.Event.RESIZE, this, this.onResize);
     Laya.timer.frameLoop(1, this, this.onFrame);
+    void this.preloadBlenderAssets();
   }
 
   destroy(): void {
     Laya.timer.clear(this, this.onFrame);
     Laya.stage.offAllCaller(this);
     this.boatRoot?.destroy();
+    this.rippleLayer?.destroy();
     this.uiRoot?.destroy();
+  }
+
+  private async preloadBlenderAssets(): Promise<void> {
+    const names = ["daqin_boat", ...CHAPTER1_DATA.cargoCatalog.map((c) => c.id)];
+    await Promise.all(
+      names.map(async (name) => {
+        try {
+          const prefab = (await Laya.loader.load(
+            `resources/daqin/${name}@0.lh`,
+            Laya.Loader.HIERARCHY
+          )) as Laya.Prefab;
+          if (prefab) this.prefabs.set(name, prefab);
+        } catch {
+          // Graceful fallback to primitive mesh if prefab unavailable
+        }
+      })
+    );
+    this.assetsLoaded = true;
+    this.rebuildBoatScene();
+    this.renderAll();
   }
 
   private onResize(): void {
@@ -113,24 +154,24 @@ export class PortScene {
     Laya.stage.addChild(this.uiRoot);
 
     this.hud = new HudPanel(this.uiRoot, {
-      onSelectHand: (i) => {
-        this.selectedSource = "hand";
-        this.selectedIndex = i;
-        this.pickDefaultPreviewOrigin();
-        this.renderPlacementPreview();
-        this.refreshHud();
-      },
+      onHandPointerDown: (i, sx, sy) => this.beginCargoDrag("hand", i, sx, sy),
+      onDockPointerDown: (sx, sy) => this.handleDockDown(sx, sy),
       onRotate: () => this.handleRotate(),
-      onConfirmPlace: () => this.confirmPlace(),
       onCycleLayer: () => this.handleCycleLayer(),
       onUndo: () => this.handleUndo(),
-      onToggleDock: () => this.toggleDock(),
-      onExtraDockAd: () => this.handleExtraDockAd(),
       onDepart: () => this.handleDepartClick(),
       onOpenPort: () => this.openPortModal(),
       onToggleMute: () => {
         this.sfx.toggleMute();
-        this.refreshHud(this.sfx.muted ? "已静音" : "已开启国风音效与震动");
+        this.refreshHud();
+      },
+      onZoomIn: () => {
+        this.viewport.zoomStep(-1.4);
+        this.updateCameraTransform();
+      },
+      onZoomOut: () => {
+        this.viewport.zoomStep(1.4);
+        this.updateCameraTransform();
       },
     });
     this.floats = new FloatingTextManager(this.uiRoot);
@@ -138,64 +179,58 @@ export class PortScene {
   }
 
   private setupDaqinEnvironment(): void {
-    this.scene.ambientColor = new Laya.Color(0.76, 0.71, 0.64, 1);
-    this.camera.clearColor = new Laya.Color(0.10, 0.15, 0.20, 1);
+    this.scene.ambientColor = new Laya.Color(0.80, 0.75, 0.68, 1);
+    this.camera.clearColor = new Laya.Color(0.11, 0.17, 0.22, 1);
     this.camera.fieldOfView = 44;
-    this.updateCameraTransform();
 
-    // Wei River water plane
-    const water = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createPlane(48, 48, 1, 1), "WeiRiver");
+    const water = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createPlane(56, 56, 1, 1), "WeiRiver");
     const waterMat = new Laya.BlinnPhongMaterial();
-    waterMat.albedoColor = new Laya.Color(0.08, 0.24, 0.30, 1);
+    waterMat.albedoColor = new Laya.Color(0.08, 0.25, 0.32, 1);
     water.meshRenderer.material = waterMat;
     this.scene.addChild(water);
 
-    // Wei Riverbank + Miniature Qin Watchtowers & Pier Pilings for strong historical atmosphere
+    // Distant Qin towers & riverbank
     const earthMat = new Laya.BlinnPhongMaterial();
     earthMat.albedoColor = new Laya.Color(0.24, 0.21, 0.16, 1);
-    const bank = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(36, 0.9, 4.0), "WeiBank");
-    bank.meshRenderer.material = earthMat;
-    bank.transform.position = new Laya.Vector3(0, 0.25, -8.5);
-    this.scene.addChild(bank);
-
     const roofMat = new Laya.BlinnPhongMaterial();
     roofMat.albedoColor = new Laya.Color(0.14, 0.13, 0.13, 1);
-    const crimsonMat = new Laya.BlinnPhongMaterial();
-    crimsonMat.albedoColor = new Laya.Color(0.58, 0.15, 0.13, 1);
     const goldMat = new Laya.BlinnPhongMaterial();
-    goldMat.albedoColor = new Laya.Color(0.84, 0.68, 0.24, 1);
+    goldMat.albedoColor = new Laya.Color(0.86, 0.68, 0.22, 1);
 
-    for (const tx of [-3.6, 3.6]) {
+    const bank = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(42, 0.9, 4.0), "WeiBank");
+    bank.meshRenderer.material = earthMat;
+    bank.transform.position = new Laya.Vector3(0, 0.25, -7.8);
+    this.scene.addChild(bank);
+
+    for (const tx of [-4.0, 4.0]) {
       const tower = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(1.2, 1.9, 1.2), "QinTower");
       tower.meshRenderer.material = earthMat;
-      tower.transform.position = new Laya.Vector3(tx, 1.05, -4.6);
+      tower.transform.position = new Laya.Vector3(tx, 1.05, -5.8);
       this.scene.addChild(tower);
-
       const roof = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(1.7, 0.3, 1.7), "QinRoof");
       roof.meshRenderer.material = roofMat;
-      roof.transform.position = new Laya.Vector3(tx, 2.15, -4.6);
+      roof.transform.position = new Laya.Vector3(tx, 2.15, -5.8);
       this.scene.addChild(roof);
-
       const lantern = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.24, 0.32, 0.24), "Lantern");
       lantern.meshRenderer.material = goldMat;
-      lantern.transform.position = new Laya.Vector3(tx, 1.78, -3.9);
+      lantern.transform.position = new Laya.Vector3(tx, 1.78, -5.1);
       this.scene.addChild(lantern);
     }
 
-    // Wooden dock pier on port side
-    const pier = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(1.8, 0.35, 5.2), "Pier");
-    pier.meshRenderer.material = crimsonMat;
-    pier.transform.position = new Laya.Vector3(-4.0, 0.2, 0);
-    this.scene.addChild(pier);
+    this.rippleLayer = new Laya.Sprite3D("RippleLayer");
+    this.scene.addChild(this.rippleLayer);
   }
 
   private updateCameraTransform(): void {
     const yawRad = ((this.viewport?.yawDeg ?? 0) * Math.PI) / 180;
-    const radius = 10.6;
-    const x = Math.sin(yawRad) * radius;
-    const z = Math.cos(yawRad) * radius;
-    this.camera.transform.position = new Laya.Vector3(x, 8.6, z);
-    this.camera.transform.lookAt(new Laya.Vector3(0, 0.2, 0.55), new Laya.Vector3(0, 1, 0), false);
+    const pitchRad = ((this.viewport?.pitchDeg ?? 42) * Math.PI) / 180;
+    const dist = this.viewport?.distance ?? 10.4;
+    const horiz = Math.cos(pitchRad) * dist;
+    const y = Math.sin(pitchRad) * dist + 0.8;
+    const x = Math.sin(yawRad) * horiz;
+    const z = Math.cos(yawRad) * horiz;
+    this.camera.transform.position = new Laya.Vector3(x, y, z);
+    this.camera.transform.lookAt(new Laya.Vector3(0, 0.35, 0.35), new Laya.Vector3(0, 1, 0), false);
   }
 
   private loadLevel(index: number): void {
@@ -234,18 +269,15 @@ export class PortScene {
     this.lastMoisturePenalty = 0;
     this.departingTimer = -1;
     this.latestPlacedId = null;
+    this.isDraggingCargo = false;
     this.modals.close();
     this.floats.clear();
 
+    this.updateCameraTransform();
     this.rebuildBoatScene();
     this.pickDefaultPreviewOrigin();
     this.renderAll();
-
-    const tip =
-      this.levelIndex === 0 && this.tutorialStep === 0
-        ? "引导①：点击船舱网格选位，再点绿色格或「装船落位」"
-        : `${level.title}：${level.brief}`;
-    this.refreshHud(tip);
+    this.refreshHud();
   }
 
   private rebuildBoatScene(): void {
@@ -254,96 +286,62 @@ export class PortScene {
     this.scene.addChild(root);
 
     const dims = this.grid.dimensions;
-    const hullW = dims.width * CELL_SIZE + 0.48;
-    const hullL = dims.length * CELL_SIZE + 0.72;
-
-    const hullMat = new Laya.BlinnPhongMaterial();
-    hullMat.albedoColor = new Laya.Color(0.20, 0.14, 0.11, 1);
-    const hull = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(hullW, DECK_BASE_Y, hullL), "Hull");
-    hull.meshRenderer.material = hullMat;
-    hull.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y / 2, 0);
-    root.addChild(hull);
-
-    // Symmetrical pointed Qin bow lowered slightly below deck top to eliminate Z-fighting completely
-    const bowMat = new Laya.BlinnPhongMaterial();
-    bowMat.albedoColor = new Laya.Color(0.56, 0.15, 0.13, 1);
-    const bowSide = (hullW - 0.06) / Math.SQRT2;
-    const bowH = DECK_BASE_Y - 0.06;
-    const bow = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(bowSide, bowH, bowSide), "Bow");
-    bow.meshRenderer.material = bowMat;
-    bow.transform.localPosition = new Laya.Vector3(0, bowH / 2, -hullL / 2);
-    bow.transform.localRotationEuler = new Laya.Vector3(0, 45, 0);
-    root.addChild(bow);
-
-    const goldMat = new Laya.BlinnPhongMaterial();
-    goldMat.albedoColor = new Laya.Color(0.84, 0.68, 0.24, 1);
-    const prowOrnament = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.16, 0.5, 0.16), "ProwGold");
-    prowOrnament.meshRenderer.material = goldMat;
-    prowOrnament.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y + 0.25, -hullL / 2 - hullW * 0.48);
-    root.addChild(prowOrnament);
-
-    // Stern + Qin black-and-gold war banner on mast
-    const stern = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(hullW * 0.85, 0.36, 0.32), "Stern");
-    stern.meshRenderer.material = bowMat;
-    stern.transform.localPosition = new Laya.Vector3(0, 0.58, hullL / 2 + 0.08);
-    root.addChild(stern);
-
-    const mast = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createCylinder(0.05, 1.8, 8), "Mast");
-    mast.meshRenderer.material = hullMat;
-    mast.transform.localPosition = new Laya.Vector3(hullW * 0.35, 1.35, hullL / 2 + 0.08);
-    root.addChild(mast);
-
-    const banner = (this.qinBannerNode = new Laya.Sprite3D("QinBannerPivot"));
-    banner.transform.localPosition = new Laya.Vector3(hullW * 0.35, 2.05, hullL / 2 + 0.08);
-    const flagMat = new Laya.BlinnPhongMaterial();
-    flagMat.albedoColor = new Laya.Color(0.12, 0.11, 0.11, 1);
-    const flag = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.75, 0.42, 0.04), "QinFlag");
-    flag.meshRenderer.material = flagMat;
-    flag.transform.localPosition = new Laya.Vector3(0.38, 0, 0);
-    banner.addChild(flag);
-    const flagTrim = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.75, 0.07, 0.05), "QinFlagGold");
-    flagTrim.meshRenderer.material = goldMat;
-    flagTrim.transform.localPosition = new Laya.Vector3(0.38, -0.18, 0);
-    banner.addChild(flagTrim);
-    root.addChild(banner);
-
-    // Crimson side rails + gold trim
-    for (const side of [-1, 1]) {
-      const rail = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.14, 0.24, hullL), "Rail");
-      rail.meshRenderer.material = bowMat;
-      rail.transform.localPosition = new Laya.Vector3(side * (hullW / 2 - 0.07), DECK_BASE_Y + 0.12, 0);
-      root.addChild(rail);
-
-      const trim = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.16, 0.05, hullL + 0.04), "GoldTrim");
-      trim.meshRenderer.material = goldMat;
-      trim.transform.localPosition = new Laya.Vector3(side * (hullW / 2 - 0.07), DECK_BASE_Y + 0.26, 0);
-      root.addChild(trim);
-    }
-
-    // Crisp W x L deck grid lines
-    const gridLineMat = new Laya.BlinnPhongMaterial();
-    gridLineMat.albedoColor = new Laya.Color(0.68, 0.55, 0.32, 1);
     const gridW = dims.width * CELL_SIZE;
     const gridL = dims.length * CELL_SIZE;
+
+    const boatPrefab = this.prefabs.get("daqin_boat");
+    if (boatPrefab) {
+      const boatModel = boatPrefab.create() as Laya.Sprite3D;
+      boatModel.name = "BlenderQinBoat";
+      root.addChild(boatModel);
+    } else {
+      const hullMat = new Laya.BlinnPhongMaterial();
+      hullMat.albedoColor = new Laya.Color(0.20, 0.14, 0.11, 1);
+      const hull = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(gridW + 0.5, DECK_BASE_Y, gridL + 0.8), "HullFallback");
+      hull.meshRenderer.material = hullMat;
+      hull.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y / 2, 0);
+      root.addChild(hull);
+    }
+
+    // Visual port/starboard waterline warning glow strips (intuitive tilt warning without text!)
+    const warnMat = new Laya.BlinnPhongMaterial();
+    warnMat.albedoColor = new Laya.Color(0.95, 0.22, 0.18, 1);
+    this.warnLeftBar = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.12, 0.12, gridL + 0.4), "WarnLeft");
+    this.warnLeftBar.meshRenderer.material = warnMat;
+    this.warnLeftBar.transform.localPosition = new Laya.Vector3(-(gridW / 2 + 0.45), 0.35, 0);
+    this.warnLeftBar.active = false;
+    root.addChild(this.warnLeftBar);
+
+    this.warnRightBar = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.12, 0.12, gridL + 0.4), "WarnRight");
+    this.warnRightBar.meshRenderer.material = warnMat;
+    this.warnRightBar.transform.localPosition = new Laya.Vector3(gridW / 2 + 0.45, 0.35, 0);
+    this.warnRightBar.active = false;
+    root.addChild(this.warnRightBar);
+
+    // Subtle golden deck grid lines
+    const gridLineMat = new Laya.BlinnPhongMaterial();
+    gridLineMat.albedoColor = new Laya.Color(0.76, 0.62, 0.34, 1);
     for (let ix = 0; ix <= dims.width; ix++) {
       const xPos = -gridW / 2 + ix * CELL_SIZE;
-      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.03, 0.02, gridL), "GridX");
+      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.025, 0.015, gridL), "GridX");
       line.meshRenderer.material = gridLineMat;
-      line.transform.localPosition = new Laya.Vector3(xPos, DECK_BASE_Y + 0.015, 0);
+      line.transform.localPosition = new Laya.Vector3(xPos, DECK_BASE_Y + 0.02, 0);
       root.addChild(line);
     }
     for (let iz = 0; iz <= dims.length; iz++) {
       const zPos = -gridL / 2 + iz * CELL_SIZE;
-      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(gridW, 0.02, 0.03), "GridZ");
+      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(gridW, 0.015, 0.025), "GridZ");
       line.meshRenderer.material = gridLineMat;
-      line.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y + 0.015, zPos);
+      line.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y + 0.02, zPos);
       root.addChild(line);
     }
 
     this.cargoLayer = new Laya.Sprite3D("CargoLayer");
     this.previewLayer = new Laya.Sprite3D("PreviewLayer");
+    this.dragGhostNode = new Laya.Sprite3D("DragGhostRoot");
     root.addChild(this.cargoLayer);
     root.addChild(this.previewLayer);
+    root.addChild(this.dragGhostNode);
   }
 
   private getSelectedCargo(): CargoDefinition | null {
@@ -375,6 +373,42 @@ export class PortScene {
     }
   }
 
+  private instantiateCargoModel(def: CargoDefinition, rotation: RotationY): Laya.Sprite3D {
+    const wrapper = new Laya.Sprite3D(`Model_${def.id}`);
+    const prefab = this.prefabs.get(def.id);
+    if (prefab) {
+      const inst = prefab.create() as Laya.Sprite3D;
+      // Rotate Y in Laya right-handed space matching CargoGrid rotateVoxels
+      inst.transform.localRotationEuler = new Laya.Vector3(0, -rotation, 0);
+      // Slight scale fit for CELL_SIZE = 0.78
+      inst.transform.localScale = new Laya.Vector3(CELL_SIZE, CELL_SIZE, CELL_SIZE);
+      wrapper.addChild(inst);
+      return wrapper;
+    }
+    // Fallback primitive if still loading
+    const spec = getCargoVisualSpec(def);
+    const [pr, pg, pb] = hexToRgba(spec.primaryHex);
+    const mat = new Laya.BlinnPhongMaterial();
+    mat.albedoColor = new Laya.Color(pr, pg, pb, 1);
+    const box = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.85, CELL_SIZE * 0.75, CELL_SIZE * 0.85), "Fallback");
+    box.meshRenderer.material = mat;
+    box.transform.localPosition = new Laya.Vector3(0, CELL_SIZE * 0.375, 0);
+    wrapper.addChild(box);
+    return wrapper;
+  }
+
+  private computeCentroidLocalPos(cells: VoxelOffset[]): Laya.Vector3 {
+    let sx = 0, sz = 0, minY = Infinity;
+    for (const c of cells) {
+      const p = this.rigMath.cellToLocalPos(c);
+      sx += p.x;
+      sz += p.z;
+      if (c.y < minY) minY = c.y;
+    }
+    const baseY = DECK_BASE_Y + minY * CELL_SIZE;
+    return new Laya.Vector3(sx / cells.length, baseY, sz / cells.length);
+  }
+
   private renderAll(): void {
     this.renderPlacedCargo();
     this.renderPlacementPreview();
@@ -383,87 +417,29 @@ export class PortScene {
   private renderPlacedCargo(): void {
     if (!this.cargoLayer) return;
     this.cargoLayer.removeChildren();
-    this.popAnims.length = 0;
+    this.dropAnims.length = 0;
     const activeLayer = this.viewport.activeLayer;
     for (const item of this.grid.getPlaced()) {
       const maxY = Math.max(...item.occupiedCells.map((c) => c.y));
       if (activeLayer !== null && maxY > activeLayer) continue;
-      this.spawnDaqinCargoVisual(item, item.instanceId === this.latestPlacedId);
-    }
-  }
 
-  private spawnDaqinCargoVisual(item: PlacedCargo, animatePop: boolean): void {
-    if (!this.cargoLayer) return;
-    const spec = getCargoVisualSpec(item.definition);
-    const [pr, pg, pb] = hexToRgba(spec.primaryHex);
-    const [ar, ag, ab] = hexToRgba(spec.accentHex);
-
-    const mainMat = new Laya.BlinnPhongMaterial();
-    mainMat.albedoColor = new Laya.Color(pr, pg, pb, 1);
-    const accMat = new Laya.BlinnPhongMaterial();
-    accMat.albedoColor = new Laya.Color(ar, ag, ab, 1);
-
-    const id = item.definition.id;
-    for (const cell of item.occupiedCells) {
-      const pos = this.rigMath.cellToLocalPos(cell);
-      const cellNode = new Laya.Sprite3D(item.instanceId);
-      cellNode.transform.localPosition = new Laya.Vector3(pos.x, pos.y, pos.z);
-
-      if (id === "salt_jar") {
-        const body = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createCylinder(CELL_SIZE * 0.34, CELL_SIZE * 0.78, 12), "Jar");
-        body.meshRenderer.material = mainMat;
-        cellNode.addChild(body);
-        const lid = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createCylinder(CELL_SIZE * 0.24, CELL_SIZE * 0.14, 12), "Lid");
-        lid.meshRenderer.material = accMat;
-        lid.transform.localPosition = new Laya.Vector3(0, CELL_SIZE * 0.42, 0);
-        cellNode.addChild(lid);
-      } else if (id === "bronze_ding") {
-        const body = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.86, CELL_SIZE * 0.66, CELL_SIZE * 0.86), "Ding");
-        body.meshRenderer.material = mainMat;
-        body.transform.localPosition = new Laya.Vector3(0, 0.04, 0);
-        cellNode.addChild(body);
-        const rim = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.92, CELL_SIZE * 0.12, CELL_SIZE * 0.92), "DingRim");
-        rim.meshRenderer.material = accMat;
-        rim.transform.localPosition = new Laya.Vector3(0, CELL_SIZE * 0.36, 0);
-        cellNode.addChild(rim);
-      } else if (id === "bamboo_scrolls") {
-        const roll = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createCylinder(CELL_SIZE * 0.28, CELL_SIZE * 0.86, 10), "Scroll");
-        roll.meshRenderer.material = mainMat;
-        roll.transform.localRotationEuler = new Laya.Vector3(0, 0, 90);
-        cellNode.addChild(roll);
-        const tie = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.16, CELL_SIZE * 0.62, CELL_SIZE * 0.62), "Tie");
-        tie.meshRenderer.material = accMat;
-        cellNode.addChild(tie);
+      const model = this.instantiateCargoModel(item.definition, item.rotation);
+      const targetPos = this.computeCentroidLocalPos(item.occupiedCells);
+      if (item.instanceId === this.latestPlacedId) {
+        model.transform.localPosition = new Laya.Vector3(targetPos.x, targetPos.y + 1.35, targetPos.z);
+        this.dropAnims.push({ node: model, targetPos, elapsed: 0, duration: 0.32 });
       } else {
-        const hScale = id === "grain_bag" ? 0.72 : id === "chariot_frame_l" ? 0.52 : 0.82;
-        const body = new Laya.MeshSprite3D(
-          Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.88, CELL_SIZE * hScale, CELL_SIZE * 0.88),
-          "Body"
-        );
-        body.meshRenderer.material = mainMat;
-        body.transform.localPosition = new Laya.Vector3(0, -(CELL_SIZE * (1 - hScale)) * 0.4, 0);
-        cellNode.addChild(body);
-
-        const band = new Laya.MeshSprite3D(
-          Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.92, CELL_SIZE * 0.14, CELL_SIZE * 0.30),
-          "Band"
-        );
-        band.meshRenderer.material = accMat;
-        band.transform.localPosition = new Laya.Vector3(0, CELL_SIZE * (hScale * 0.3), 0);
-        cellNode.addChild(band);
+        model.transform.localPosition = targetPos;
       }
-
-      if (animatePop) {
-        cellNode.transform.localScale = new Laya.Vector3(0.65, 0.65, 0.65);
-        this.popAnims.push({ node: cellNode, elapsed: 0, duration: 0.24 });
-      }
-      this.cargoLayer.addChild(cellNode);
+      this.cargoLayer.addChild(model);
     }
   }
 
   private renderPlacementPreview(): void {
-    if (!this.previewLayer) return;
+    if (!this.previewLayer || !this.dragGhostNode) return;
     this.previewLayer.removeChildren();
+    this.dragGhostNode.removeChildren();
+
     const def = this.getSelectedCargo();
     if (!def || !this.previewOrigin || this.departingTimer >= 0) return;
 
@@ -475,19 +451,38 @@ export class PortScene {
 
     const mat = new Laya.BlinnPhongMaterial();
     mat.albedoColor = this.previewValid
-      ? new Laya.Color(0.18, 0.88, 0.42, 1)
-      : new Laya.Color(0.92, 0.22, 0.20, 1);
+      ? new Laya.Color(0.18, 0.90, 0.44, 1)
+      : new Laya.Color(0.95, 0.22, 0.20, 1);
 
     for (const c of cells) {
-      const ghost = new Laya.MeshSprite3D(
-        Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.94, CELL_SIZE * 0.24, CELL_SIZE * 0.94),
-        "PreviewGhost"
+      const pad = new Laya.MeshSprite3D(
+        Laya.PrimitiveMesh.createBox(CELL_SIZE * 0.92, 0.08, CELL_SIZE * 0.92),
+        "DropPad"
       );
-      ghost.meshRenderer.material = mat;
+      pad.meshRenderer.material = mat;
       const pos = this.rigMath.cellToLocalPos(c);
-      ghost.transform.localPosition = new Laya.Vector3(pos.x, pos.y - CELL_SIZE * 0.34, pos.z);
-      this.previewLayer.addChild(ghost);
+      pad.transform.localPosition = new Laya.Vector3(pos.x, DECK_BASE_Y + c.y * CELL_SIZE + 0.05, pos.z);
+      this.previewLayer.addChild(pad);
     }
+
+    // While actively dragging, hover the real 3D Blender cargo model above the drop pad!
+    if (this.isDraggingCargo) {
+      const hoverModel = this.instantiateCargoModel(def, this.currentRotation);
+      const center = this.computeCentroidLocalPos(cells);
+      hoverModel.transform.localPosition = new Laya.Vector3(center.x, center.y + 1.15, center.z);
+      this.dragGhostNode.addChild(hoverModel);
+    }
+  }
+
+  private spawnWaterRipple(localX: number, localZ: number): void {
+    if (!this.rippleLayer) return;
+    const ring = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createCylinder(0.45, 0.02, 16), "Ripple");
+    const mat = new Laya.BlinnPhongMaterial();
+    mat.albedoColor = new Laya.Color(0.65, 0.88, 0.94, 1);
+    ring.meshRenderer.material = mat;
+    ring.transform.position = new Laya.Vector3(localX, 0.04, localZ);
+    this.rippleLayer.addChild(ring);
+    this.ripples.push({ node: ring, elapsed: 0, duration: 0.55 });
   }
 
   private onFrame(): void {
@@ -495,28 +490,56 @@ export class PortScene {
     this.animTime += dt;
     this.floats.update(dt);
 
-    // Subtle Qin flag wave
-    if (this.qinBannerNode) {
-      this.qinBannerNode.transform.localRotationEuler = new Laya.Vector3(0, Math.sin(this.animTime * 4.5) * 14, 0);
+    // Visual-only drag guide on 1-1 before first piece is placed
+    const showGuide =
+      this.levelIndex === 0 &&
+      this.grid.getPlaced().length === 0 &&
+      !this.isDraggingCargo &&
+      this.modals.active === "none";
+    this.hud.drawDragGuide(showGuide, this.animTime);
+
+    // Gravity drop + squash-and-stretch landing animation
+    for (let i = this.dropAnims.length - 1; i >= 0; i--) {
+      const a = this.dropAnims[i];
+      a.elapsed += dt;
+      const t = Math.min(1, a.elapsed / a.duration);
+      if (t < 0.55) {
+        const fallT = t / 0.55;
+        const y = a.targetPos.y + 1.35 * (1 - fallT * fallT);
+        a.node.transform.localPosition = new Laya.Vector3(a.targetPos.x, y, a.targetPos.z);
+        a.node.transform.localScale = new Laya.Vector3(1, 1 + fallT * 0.12, 1);
+      } else {
+        const bounceT = (t - 0.55) / 0.45;
+        a.node.transform.localPosition = a.targetPos;
+        const squash = Math.sin(bounceT * Math.PI) * 0.24;
+        a.node.transform.localScale = new Laya.Vector3(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
+      }
+      if (t >= 1) {
+        a.node.transform.localPosition = a.targetPos;
+        a.node.transform.localScale = new Laya.Vector3(1, 1, 1);
+        this.dropAnims.splice(i, 1);
+      }
     }
 
-    // Pop-in elastic scale animation on newly placed cargo
-    for (let i = this.popAnims.length - 1; i >= 0; i--) {
-      const anim = this.popAnims[i];
-      anim.elapsed += dt;
-      const t = Math.min(1, anim.elapsed / anim.duration);
-      const scale = t < 0.7 ? 0.65 + (t / 0.7) * 0.45 : 1.1 - ((t - 0.7) / 0.3) * 0.1;
-      anim.node.transform.localScale = new Laya.Vector3(scale, scale, scale);
-      if (t >= 1) this.popAnims.splice(i, 1);
+    // Expanding water ripples
+    for (let i = this.ripples.length - 1; i >= 0; i--) {
+      const r = this.ripples[i];
+      r.elapsed += dt;
+      const t = Math.min(1, r.elapsed / r.duration);
+      const s = 1 + t * 3.8;
+      r.node.transform.localScale = new Laya.Vector3(s, Math.max(0.05, 1 - t), s);
+      if (t >= 1) {
+        r.node.destroy();
+        this.ripples.splice(i, 1);
+      }
     }
 
     if (!this.boatRoot || !this.session) return;
 
-    // Departing sail-out short animation
+    // Departing sail-out animation
     if (this.departingTimer >= 0) {
       this.departingTimer += dt;
-      const zOff = -this.departingTimer * 4.2;
-      this.boatRoot.transform.position = new Laya.Vector3(0, Math.sin(this.animTime * 5) * 0.04, zOff);
+      this.boatRoot.transform.position = new Laya.Vector3(0, Math.sin(this.animTime * 6) * 0.05, -this.departingTimer * 4.5);
       if (this.departingTimer >= 0.65) {
         this.departingTimer = -1;
         this.openResultModal();
@@ -524,67 +547,78 @@ export class PortScene {
       return;
     }
 
-    // Gentle Wei River bob + placement dip impulse
-    this.bobImpulse *= 0.85;
-    const yBob = Math.sin(this.animTime * 2.2) * 0.035 - this.bobImpulse;
+    // River bob + heavy impact dip + tilt wobble
+    this.bobImpulse *= 0.84;
+    this.tiltImpulseRoll *= 0.84;
+    const yBob = Math.sin(this.animTime * 2.4) * 0.04 - this.bobImpulse;
     this.boatRoot.transform.position = new Laya.Vector3(0, yBob, 0);
 
-    const target = this.rigMath.computeTargetTilt(this.session.getState().balance);
+    const bal = this.session.getState().balance;
+    const target = this.rigMath.computeTargetTilt(bal);
     this.currentTilt = this.rigMath.stepTilt(this.currentTilt, target, 0.14);
     this.boatRoot.transform.localRotationEuler = new Laya.Vector3(
       this.currentTilt.pitchDeg,
       0,
-      -this.currentTilt.rollDeg
+      -(this.currentTilt.rollDeg + this.tiltImpulseRoll)
     );
+
+    // Intuitive waterline glow warning when ship leans dangerously
+    const flash = Math.sin(this.animTime * 12) > 0;
+    const danger = bal.status === "warning" || bal.status === "critical" || bal.status === "capsized";
+    if (this.warnLeftBar) this.warnLeftBar.active = danger && bal.rollMoment < 0 && flash;
+    if (this.warnRightBar) this.warnRightBar.active = danger && bal.rollMoment > 0 && flash;
   }
 
-  private bindInput(): void {
-    Laya.stage.on(Laya.Event.MOUSE_DOWN, this, (e: Laya.Event) => {
-      if (this.modals.active !== "none" || this.departingTimer >= 0) return;
-      this.pointerDownPos = { x: e.stageX, y: e.stageY };
-      this.isDraggingCamera = false;
-    });
-
-    Laya.stage.on(Laya.Event.MOUSE_MOVE, this, (e: Laya.Event) => {
-      if (this.modals.active !== "none" || !this.pointerDownPos) return;
-      const dx = e.stageX - this.pointerDownPos.x;
-      const dy = e.stageY - this.pointerDownPos.y;
-      if (!this.isDraggingCamera && Math.hypot(dx, dy) > 14) {
-        this.isDraggingCamera = true;
-      }
-      if (this.isDraggingCamera) {
-        this.pointerDownPos = { x: e.stageX, y: e.stageY };
-        this.viewport.dragYaw(dx * 0.2);
-        this.updateCameraTransform();
-      }
-    });
-
-    Laya.stage.on(Laya.Event.MOUSE_UP, this, (e: Laya.Event) => {
-      if (this.modals.active !== "none") {
-        this.pointerDownPos = null;
-        return;
-      }
-      const wasTap = this.pointerDownPos !== null && !this.isDraggingCamera;
-      this.pointerDownPos = null;
-      this.isDraggingCamera = false;
-      if (wasTap) this.handleBoatTap(e.stageX, e.stageY);
-    });
-  }
-
-  private handleBoatTap(stageX: number, stageY: number): void {
+  private beginCargoDrag(source: "hand" | "dock", index: number, stageX: number, stageY: number): void {
+    if (this.modals.active !== "none" || this.departingTimer >= 0) return;
+    this.selectedSource = source;
+    this.selectedIndex = index;
     const def = this.getSelectedCargo();
     if (!def) return;
+    this.isDraggingCargo = true;
+    this.dragStartStageY = stageY;
+    this.sfx.play("rotate");
+    this.updateDragTarget(stageX, stageY);
+    this.refreshHud();
+  }
 
+  private handleDockDown(stageX: number, stageY: number): void {
+    const snap = this.session.getState();
+    if (snap.dock.length > 0) {
+      this.beginCargoDrag("dock", 0, stageX, stageY);
+      return;
+    }
+    // Stash currently selected hand cargo into dock
+    if (this.selectedSource === "hand" && this.session.stashToDock(this.selectedIndex)) {
+      this.sfx.play("rotate");
+      this.floats.spawn("已暂存码头", Laya.stage.width / 2, Laya.stage.height * 0.55, "#f2dfb8", 14);
+      this.pickDefaultPreviewOrigin();
+      this.renderPlacementPreview();
+      this.refreshHud();
+    }
+  }
+
+  private updateDragTarget(stageX: number, stageY: number): void {
+    const def = this.getSelectedCargo();
+    if (!def) return;
+    const hit = this.raycastDeck(stageX, stageY, def);
+    if (hit) {
+      this.previewOrigin = hit.origin;
+      this.previewValid = hit.check.ok;
+      this.previewRejectReason = hit.check.reason ?? null;
+    }
+    this.renderPlacementPreview();
+  }
+
+  private raycastDeck(stageX: number, stageY: number, def: CargoDefinition) {
     const ray = new Laya.Ray(new Laya.Vector3(), new Laya.Vector3());
     const pt = new Laya.Vector2(stageX * Laya.stage.clientScaleX, stageY * Laya.stage.clientScaleY);
     this.camera.viewportPointToRay(pt, ray);
-
-    if (Math.abs(ray.direction.y) < 1e-4) return;
+    if (Math.abs(ray.direction.y) < 1e-4) return null;
     const targetPlaneY = DECK_BASE_Y + (this.viewport.activeLayer ?? 0) * CELL_SIZE;
     const t = (targetPlaneY - ray.origin.y) / ray.direction.y;
-    if (t <= 0) return;
-
-    const hit = resolveGridHit(
+    if (t <= 0) return null;
+    return resolveGridHit(
       this.grid,
       def,
       this.currentRotation,
@@ -592,31 +626,143 @@ export class PortScene {
       CELL_SIZE,
       this.viewport.activeLayer
     );
-    if (!hit) return;
+  }
 
-    const same =
-      this.previewOrigin !== null &&
-      this.previewOrigin.x === hit.origin.x &&
-      this.previewOrigin.y === hit.origin.y &&
-      this.previewOrigin.z === hit.origin.z;
+  private bindInput(): void {
+    // Mouse wheel zoom for desktop/browser testing
+    Laya.stage.on(Laya.Event.MOUSE_WHEEL, this, (e: Laya.Event) => {
+      if (this.modals.active !== "none") return;
+      const delta = (e.delta ?? 0) > 0 ? -1.0 : 1.0;
+      this.viewport.zoomStep(delta);
+      this.updateCameraTransform();
+    });
+
+    Laya.stage.on(Laya.Event.MOUSE_DOWN, this, (e: Laya.Event) => {
+      if (this.modals.active !== "none" || this.departingTimer >= 0) return;
+      this.activeTouches.set(e.touchId, { x: e.stageX, y: e.stageY });
+
+      if (this.activeTouches.size >= 2) {
+        // Two-finger pinch-to-zoom takes priority
+        this.isDraggingCargo = false;
+        this.orbitPointerId = null;
+        this.lastPinchDist = this.getTouchDistance();
+        this.renderPlacementPreview();
+        return;
+      }
+
+      if (!this.isDraggingCargo) {
+        this.orbitPointerId = e.touchId;
+        this.orbitLastPos = { x: e.stageX, y: e.stageY };
+        this.orbitMoved = false;
+      }
+    });
+
+    Laya.stage.on(Laya.Event.MOUSE_MOVE, this, (e: Laya.Event) => {
+      if (this.modals.active !== "none") return;
+      if (this.activeTouches.has(e.touchId)) {
+        this.activeTouches.set(e.touchId, { x: e.stageX, y: e.stageY });
+      }
+
+      // Pinch-to-zoom with 2 fingers
+      if (this.activeTouches.size >= 2) {
+        const curDist = this.getTouchDistance();
+        if (this.lastPinchDist && this.lastPinchDist > 10 && curDist > 10) {
+          this.viewport.zoomByFactor(curDist / this.lastPinchDist);
+          this.updateCameraTransform();
+        }
+        this.lastPinchDist = curDist;
+        return;
+      }
+
+      // Direct 3D cargo dragging
+      if (this.isDraggingCargo) {
+        this.updateDragTarget(e.stageX, e.stageY);
+        return;
+      }
+
+      // Free 3D orbit (yaw + pitch)
+      if (this.orbitPointerId === e.touchId && this.orbitLastPos) {
+        const dx = e.stageX - this.orbitLastPos.x;
+        const dy = e.stageY - this.orbitLastPos.y;
+        if (!this.orbitMoved && Math.hypot(dx, dy) > 10) {
+          this.orbitMoved = true;
+        }
+        if (this.orbitMoved) {
+          this.orbitLastPos = { x: e.stageX, y: e.stageY };
+          this.viewport.orbitFree(dx * 0.32, dy * 0.22);
+          this.updateCameraTransform();
+        }
+      }
+    });
+
+    const onUp = (e: Laya.Event) => {
+      this.activeTouches.delete(e.touchId);
+      if (this.activeTouches.size < 2) {
+        this.lastPinchDist = null;
+      }
+
+      if (this.isDraggingCargo) {
+        this.isDraggingCargo = false;
+        const draggedUp = this.dragStartStageY - e.stageY > 45;
+        if (draggedUp && this.previewOrigin) {
+          if (this.previewValid) {
+            this.confirmPlace();
+          } else {
+            this.sfx.play("warning");
+            const txt = this.previewRejectReason ? REJECT_CN[this.previewRejectReason] : "此处不可放货";
+            this.floats.spawn(txt, Laya.stage.width / 2, Laya.stage.height * 0.44, "#ff6b6b", 15);
+            this.renderPlacementPreview();
+          }
+        } else {
+          // Short tap on card just selects it cleanly
+          this.pickDefaultPreviewOrigin();
+          this.renderPlacementPreview();
+        }
+        this.refreshHud();
+        return;
+      }
+
+      if (this.orbitPointerId === e.touchId) {
+        const wasTap = !this.orbitMoved;
+        this.orbitPointerId = null;
+        this.orbitLastPos = null;
+        this.orbitMoved = false;
+        if (wasTap && this.modals.active === "none") {
+          this.handleBoatTap(e.stageX, e.stageY);
+        }
+      }
+    };
+
+    Laya.stage.on(Laya.Event.MOUSE_UP, this, onUp);
+    Laya.stage.on(Laya.Event.MOUSE_OUT, this, (e: Laya.Event) => {
+      if (this.activeTouches.has(e.touchId)) onUp(e);
+    });
+  }
+
+  private getTouchDistance(): number {
+    const pts = Array.from(this.activeTouches.values());
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+
+  private handleBoatTap(stageX: number, stageY: number): void {
+    const def = this.getSelectedCargo();
+    if (!def) return;
+    const hit = this.raycastDeck(stageX, stageY, def);
+    if (!hit) return;
 
     this.previewOrigin = hit.origin;
     this.previewValid = hit.check.ok;
     this.previewRejectReason = hit.check.reason ?? null;
     this.renderPlacementPreview();
 
-    if (!hit.check.ok) {
+    if (hit.check.ok) {
+      // Single tap directly on a valid 3D hull slot drops the selected cargo immediately!
+      this.confirmPlace();
+    } else {
       this.sfx.play("warning");
       const reasonText = hit.check.reason ? REJECT_CN[hit.check.reason] : "此处不可放货";
       this.floats.spawn(reasonText, Laya.stage.width / 2, Laya.stage.height * 0.42, "#ff6b6b", 15);
-      this.refreshHud(`不可落位：${reasonText}`);
-      return;
-    }
-
-    if (same) {
-      this.confirmPlace();
-    } else {
-      this.refreshHud(`已选格(${hit.origin.x + 1},${hit.origin.z + 1},第${hit.origin.y + 1}层)，再点一次或点「装船」落位`);
     }
   }
 
@@ -634,19 +780,13 @@ export class PortScene {
       this.pickDefaultPreviewOrigin();
     }
     this.renderPlacementPreview();
-    if (this.levelIndex === 0 && this.tutorialStep === 1) {
-      this.tutorialStep = 2;
-      this.refreshHud("引导③：达1星线即可「鸣锣启航」，也可冲3星！");
-    } else {
-      this.refreshHud("已旋转90°");
-    }
   }
 
   private handleCycleLayer(): void {
-    const layer = this.viewport.cycleLayer();
+    this.viewport.cycleLayer();
     this.pickDefaultPreviewOrigin();
     this.renderAll();
-    this.refreshHud(layer === null ? "已切回：全层显示" : `聚焦第 ${layer + 1} 层（上层已隐藏）`);
+    this.refreshHud();
   }
 
   private handleUndo(): void {
@@ -654,40 +794,26 @@ export class PortScene {
       this.latestPlacedId = null;
       this.pickDefaultPreviewOrigin();
       this.renderAll();
-      this.refreshHud("已撤回上一步装船");
-    }
-  }
-
-  private handleExtraDockAd(): void {
-    if (this.session.useExtraDockAd()) {
-      this.sfx.play("synergy");
-      this.floats.spawn("临时浮桥 +1格！", Laya.stage.width / 2, Laya.stage.height * 0.46, "#63d2ff", 16);
-      this.refreshHud("激励触发(占位)：临时浮桥+1格，本局可用2格暂存！");
-    } else {
-      this.refreshHud("本局临时浮桥激励已使用");
+      this.refreshHud();
     }
   }
 
   private confirmPlace(): void {
-    if (!this.previewOrigin || !this.previewValid) {
-      this.sfx.play("warning");
-      const reason = this.previewRejectReason ? REJECT_CN[this.previewRejectReason] : "请先点击船舱绿色落点";
-      this.refreshHud(`无法装船：${reason}`);
-      return;
-    }
+    if (!this.previewOrigin || !this.previewValid) return;
     const def = this.getSelectedCargo();
     const res =
       this.selectedSource === "dock"
         ? this.session.placeFromDock(this.selectedIndex, this.previewOrigin, this.currentRotation)
         : this.session.placeFromHand(this.selectedIndex, this.previewOrigin, this.currentRotation);
-    if (!res.ok || !res.placed) {
-      this.refreshHud(`无法装船：${res.reason ? REJECT_CN[res.reason] : ""}`);
-      return;
-    }
+    if (!res.ok || !res.placed) return;
 
     this.latestPlacedId = res.placed.instanceId;
-    this.bobImpulse = def && def.tags.includes("heavy") ? 0.16 : 0.07;
-    this.sfx.play(def && def.tags.includes("heavy") ? "place_heavy" : "place_wood");
+    const centerPos = this.computeCentroidLocalPos(res.placed.occupiedCells);
+    const isHeavy = Boolean(def && def.tags.includes("heavy"));
+    this.bobImpulse = isHeavy ? 0.24 : 0.11;
+    this.tiltImpulseRoll = (centerPos.x >= 0 ? 1 : -1) * (isHeavy ? 8 : 3.5);
+    this.spawnWaterRipple(centerPos.x, centerPos.z);
+    this.sfx.play(isHeavy ? "place_heavy" : "place_wood");
 
     this.selectedSource = "hand";
     this.selectedIndex = 0;
@@ -695,90 +821,51 @@ export class PortScene {
     this.renderAll();
 
     const cx = Laya.stage.width / 2;
-    const cy = Laya.stage.height * 0.45;
-    if (def) {
-      this.floats.spawn(`+${def.baseScore} 军功`, cx, cy, "#7bed9f", 16);
-    }
+    const cy = Laya.stage.height * 0.44;
+    if (def) this.floats.spawn(`+${def.baseScore}`, cx, cy, "#7bed9f", 18);
 
     const snap = this.session.getState();
-    let msg = "装船成功！";
     if (snap.score.triggeredSynergies.length > this.lastSynergyCount) {
       const latest = snap.score.triggeredSynergies[snap.score.triggeredSynergies.length - 1];
       this.sfx.play("synergy");
-      this.floats.spawn(`羁绊【${latest}】+${snap.score.synergyBonus}!`, cx, cy - 34, "#ffd32a", 18);
-      msg = `触发羁绊【${latest}】！军功加成 +${snap.score.synergyBonus}`;
+      this.floats.spawn(`★ ${latest} +${snap.score.synergyBonus}`, cx, cy, "#ffd32a", 18);
     } else if (snap.score.moisturePenalty > this.lastMoisturePenalty) {
       const diff = snap.score.moisturePenalty - this.lastMoisturePenalty;
       this.sfx.play("warning");
-      this.floats.spawn(`水线受潮 -${diff}`, cx, cy - 30, "#ff6b6b", 16);
-      msg = `注意：怕潮货件放水线底层，受潮扣分 -${diff}！`;
-    } else if (this.levelIndex === 0 && this.tutorialStep === 0) {
-      this.tutorialStep = 1;
-      msg = "引导②：干得好！可点「旋转90°」或左右滑屏观察3D重心";
+      this.floats.spawn(`受潮 -${diff}`, cx, cy, "#ff6b6b", 16);
     }
     this.lastSynergyCount = snap.score.triggeredSynergies.length;
     this.lastMoisturePenalty = snap.score.moisturePenalty;
 
     if (snap.balance.status === "capsized") {
       this.sfx.play("warning");
-      this.refreshHud("漕船倾覆！请选择救场方式");
       this.openCapsizeModal();
     } else if (snap.balance.status === "critical") {
       this.sfx.play("warning");
-      this.floats.spawn("危急倾斜！下步必配平", cx, cy - 60, "#ff4757", 17);
-      this.refreshHud("危急倾斜！下步必须放对侧配平，否则翻船！");
-    } else {
-      this.refreshHud(msg);
+      this.floats.spawn("船要翻了！快放对侧配重", cx, cy, "#ff4757", 17);
     }
-  }
-
-  private toggleDock(): void {
-    const snap = this.session.getState();
-    if (this.selectedSource === "hand" && snap.dock.length < snap.dockCapacity) {
-      if (this.session.stashToDock(this.selectedIndex)) {
-        this.sfx.play("rotate");
-        this.pickDefaultPreviewOrigin();
-        this.renderPlacementPreview();
-        this.refreshHud("已暂存至临时码头");
-        return;
-      }
-    }
-    if (snap.dock.length > 0) {
-      this.selectedSource = "dock";
-      this.selectedIndex = 0;
-      this.pickDefaultPreviewOrigin();
-      this.renderPlacementPreview();
-      this.refreshHud("已选中码头暂存货件，点船格装船");
-    } else {
-      this.refreshHud("码头已满，可点「+浮桥(激励)」扩容");
-    }
+    this.refreshHud();
   }
 
   private handleDepartClick(): void {
     if (this.departingTimer >= 0) return;
     if (!this.session.canDepart()) {
       this.sfx.play("warning");
-      const target1 = CHAPTER1_DATA.levels[this.levelIndex].starTargets[0];
-      this.refreshHud(`尚未达到 1 星线(${target1})，请继续装船`);
+      this.floats.spawn("再多装一点达到 1★ 即可开船", Laya.stage.width / 2, Laya.stage.height * 0.44, "#f2c94c", 15);
       return;
     }
     this.sfx.play("gong_depart");
-    this.floats.spawn("鸣锣启航！破浪出关！", Laya.stage.width / 2, Laya.stage.height * 0.42, "#ffd32a", 20);
+    this.floats.spawn("鸣锣启航！", Laya.stage.width / 2, Laya.stage.height * 0.40, "#ffd32a", 22);
     this.departingTimer = 0;
     this.renderPlacementPreview();
-    this.refreshHud("鸣锣启航！大秦漕船驶离渭水港…");
   }
 
   private commitSessionAndAdvance(result: SessionResult, goNext: boolean): void {
-    // Record all placed cargo types so players can steadily light up the 8-item Daqin Relic Catalog
     const placedIds = Array.from(new Set(this.grid.getPlaced().map((p) => p.definition.id)));
     this.store.recordResult(result, placedIds);
     this.modals.close();
-    if (goNext) {
-      this.loadLevel(this.levelIndex + 1);
-    } else {
-      this.openPortModal();
-    }
+    if (goNext) this.loadLevel(this.levelIndex + 1);
+    else this.openPortModal();
   }
 
   private openResultModal(): void {
@@ -799,9 +886,7 @@ export class PortScene {
           this.latestPlacedId = null;
           this.pickDefaultPreviewOrigin();
           this.renderAll();
-          this.refreshHud("救场成功：已卸下最近2件货并恢复平稳！");
-        } else {
-          this.refreshHud("本局整备重排次数已用完");
+          this.refreshHud();
         }
       },
       onUndo: () => {
@@ -810,13 +895,12 @@ export class PortScene {
         this.latestPlacedId = null;
         this.pickDefaultPreviewOrigin();
         this.renderAll();
-        this.refreshHud("已撤回上一步");
+        this.refreshHud();
       },
       onFallbackRestart: () => {
         const fb = this.session.abandonWithFallback();
         this.store.recordResult(fb, []);
         this.loadLevel(this.levelIndex);
-        this.refreshHud(`已保底结算 +${fb.earnedMerit} 半两钱，重新装船！`);
       },
     });
   }
@@ -838,7 +922,7 @@ export class PortScene {
     });
   }
 
-  private refreshHud(message?: string): void {
+  private refreshHud(): void {
     this.hud.update({
       levelIndex: this.levelIndex,
       level: CHAPTER1_DATA.levels[this.levelIndex],
@@ -846,10 +930,8 @@ export class PortScene {
       save: this.store.getData(),
       selectedSource: this.selectedSource,
       selectedIndex: this.selectedIndex,
-      previewValid: this.previewValid,
       activeLayer: this.viewport.activeLayer,
       muted: this.sfx.muted,
-      message,
     });
   }
 }

@@ -99,3 +99,24 @@ test("Day7 P0 Slice: maps hull-local raycast XZ hit to lowest valid layer or ret
   const miss = pickerModule.resolveGridHit(grid, FANGSHENG, 0, { x: 10, z: 10 }, 1.0, null);
   assert.equal(miss, null);
 });
+
+test("V4 Slice: supports pinch-to-zoom distance clamping and free 3D camera pitch/orbit", () => {
+  assert.ok(pickerModule);
+  const view = new pickerModule.ViewportController(3);
+  const initialDist = view.distance;
+  assert.ok(initialDist >= 6 && initialDist <= 15);
+
+  // Pinch outward (ratio > 1) zooms in (reduces distance), clamped to minDistance
+  view.zoomByFactor(3.0);
+  assert.equal(view.distance, view.minDistance);
+
+  // Pinch inward (ratio < 1) zooms out (increases distance), clamped to maxDistance
+  view.zoomByFactor(0.1);
+  assert.equal(view.distance, view.maxDistance);
+
+  // Free orbit pitch is clamped between minPitchDeg and maxPitchDeg
+  view.dragPitch(100);
+  assert.equal(view.pitchDeg, view.maxPitchDeg);
+  view.dragPitch(-200);
+  assert.equal(view.pitchDeg, view.minPitchDeg);
+});
