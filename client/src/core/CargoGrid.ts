@@ -53,7 +53,7 @@ export class CargoGrid {
     return this.placed.slice();
   }
 
-  place(
+  canPlace(
     definition: CargoDefinition,
     origin: VoxelOffset,
     rotation: RotationY = 0
@@ -97,6 +97,23 @@ export class CargoGrid {
         return { ok: false, reason: "crushes_fragile" };
       }
     }
+
+    return { ok: true };
+  }
+
+  place(
+    definition: CargoDefinition,
+    origin: VoxelOffset,
+    rotation: RotationY = 0
+  ): PlacementResult {
+    const check = this.canPlace(definition, origin, rotation);
+    if (!check.ok) return check;
+
+    const occupiedCells = rotateVoxels(definition.voxels, rotation).map((v) => ({
+      x: origin.x + v.x,
+      y: origin.y + v.y,
+      z: origin.z + v.z,
+    }));
 
     const item: PlacedCargo = {
       instanceId: `cargo_${this.nextInstanceSeq++}`,
