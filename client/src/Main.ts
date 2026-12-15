@@ -10,8 +10,19 @@ export class Main extends Laya.Script {
     try {
       this.configurePortraitStage();
       this.initializeDaqinPort();
+      this.dismissDefaultSplash();
     } catch (error: unknown) {
       console.error("Failed to initialize Daqin Cargo Port 3D scene", error);
+    }
+  }
+
+  private dismissDefaultSplash(): void {
+    const g = globalThis as any;
+    if (typeof g.document !== "undefined") {
+      const el = g.document.getElementById("splash");
+      if (el && el.parentElement) {
+        el.parentElement.removeChild(el);
+      }
     }
   }
 

@@ -80,3 +80,30 @@ test("Day6 Slice 2: upgrades deduct coins and immediately improve next-session s
   assert.equal(mods.extraDockSlots, 1);
   assert.equal(mods.meritMultiplier, 1.1);
 });
+
+test("V3 Slice 1: unlocked Daqin relics grant +2% permanent merit bonus each and match relicLore catalog", async () => {
+  assert.ok(storeModule);
+  const loreMod = await import("../client/src/data/relicLore.ts").catch(() => null);
+  assert.ok(loreMod, "relicLore module should exist");
+  assert.equal(loreMod.DAQIN_RELIC_LORE.length, 8);
+  for (const entry of loreMod.DAQIN_RELIC_LORE) {
+    assert.ok(entry.id && entry.name && entry.eraTag && entry.lore.length >= 10);
+  }
+
+  const storage = createMemoryStorage();
+  const store = new storeModule.SaveStore(storage);
+  store.recordResult(
+    {
+      levelId: "ch01_lv01",
+      outcome: "departed",
+      stars: 2,
+      score: { baseTotal: 700, moisturePenalty: 0, synergyBonus: 0, triggeredSynergies: [], finalScore: 700 },
+      earnedMerit: 700,
+      earnedCoins: 700,
+      doubledByAd: false,
+    },
+    ["grain_bag", "bronze_ding", "shangyang_fangsheng"]
+  );
+  // 3 unlocked entries -> +6% permanent merit bonus
+  assert.equal(store.getEffectiveModifiers().meritMultiplier, 1.06);
+});

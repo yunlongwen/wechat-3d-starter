@@ -154,10 +154,11 @@ export class SaveStore {
   }
 
   getEffectiveModifiers(): EffectiveModifiers {
+    const relicBonus = this.data.unlockedRelics.length * 0.02;
     return {
       stabilityMultiplier: Math.round((1 + this.data.upgrades.stability * 0.15) * 100) / 100,
       extraDockSlots: this.data.upgrades.dock,
-      meritMultiplier: Math.round((1 + this.data.upgrades.merit * 0.1) * 100) / 100,
+      meritMultiplier: Math.round((1 + this.data.upgrades.merit * 0.1 + relicBonus) * 100) / 100,
     };
   }
 }
