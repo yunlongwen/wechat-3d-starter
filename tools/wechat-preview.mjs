@@ -8,13 +8,14 @@ const versions = new Map([
     [undefined, ["M3", "m2.0.4", "preview.png"]],
     ["--remote", ["M4", "m4.0.2", "preview-m4.png"]],
     ["--crate", ["M5", "m5.0.1", "preview-m5.png"]],
-    ["--wood", ["M5", "m5.0.2", "preview-m5-wood.png"]]
+    ["--wood", ["M5", "m5.0.2", "preview-m5-wood.png"]],
+    ["--daqin", ["Daqin", "daqin-day7", "preview-daqin-day7.png"]]
 ]);
 const output = path.join(root, "artifacts/private");
 
 async function preview() {
     if (process.argv.length > 3 || !versions.has(process.argv[2])) {
-        throw new Error("预览版本参数仅允许留空或指定 --remote、--crate、--wood 中的一项");
+        throw new Error("预览版本参数仅允许留空或指定 --remote、--crate、--wood、--daqin 中的一项");
     }
     const [stage, build, filename] = versions.get(process.argv[2]);
     const projectPath = path.join(root, "artifacts", build, "wechat");
@@ -28,7 +29,8 @@ async function preview() {
         throw new Error("请提供有效的私钥文件并将权限设为 600");
     }
     if (privateKeyPath.startsWith(root + path.sep)) throw new Error("请将密钥移至工作区外");
-    const entries = ["game.js", "js/bundle.js", "resources/checkerboard.png"];
+    const entries = ["game.js", "js/bundle.js"];
+    if (stage !== "Daqin") entries.push("resources/checkerboard.png");
     if (process.argv[2] === "--wood") entries.push("resources/wood.jpg");
     if (stage === "M5") entries.push("resources/crate@0.lh", "resources/crate/Body.lm", "resources/crate/Frame.lm", "resources/crate/Clasp.lm");
     for (const entry of entries) {
