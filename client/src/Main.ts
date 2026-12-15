@@ -8,9 +8,21 @@ export class Main extends Laya.Script {
 
   onStart(): void {
     try {
+      this.configurePortraitStage();
       this.initializeDaqinPort();
     } catch (error: unknown) {
       console.error("Failed to initialize Daqin Cargo Port 3D scene", error);
+    }
+  }
+
+  private configurePortraitStage(): void {
+    const g = globalThis as any;
+    const winW = typeof g.window !== "undefined" ? g.window.innerWidth : 390;
+    const winH = typeof g.window !== "undefined" ? g.window.innerHeight : 844;
+    if (winH >= winW) {
+      Laya.stage.scaleMode = Laya.Stage.SCALE_FIXED_WIDTH;
+      Laya.stage.designWidth = 390;
+      Laya.stage.designHeight = Math.max(700, Math.round((390 * winH) / Math.max(1, winW)));
     }
   }
 

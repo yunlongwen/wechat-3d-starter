@@ -75,3 +75,27 @@ test("Day3 Slice 2: clamps portrait camera yaw drag and cycles layer slice visib
   assert.equal(view.cycleLayer(), null);
   assert.equal(view.getLayerOpacity(2), 1);
 });
+
+test("Day7 P0 Slice: maps hull-local raycast XZ hit to lowest valid layer or returns exact reject reason", () => {
+  assert.ok(pickerModule);
+  const grid = new CargoGrid({ width: 4, height: 2, length: 5 });
+  // Center is (1.5, 2.0) with cellSize = 1.0 -> cell (0,0,0) center is (-1.5, -2.0)
+  assert.equal(grid.place(GRAIN, { x: 0, y: 0, z: 0 }, 0).ok, true);
+  assert.equal(grid.place(SALT, { x: 1, y: 0, z: 0 }, 0).ok, true);
+
+  // Clicking on (0, *, 0) where grain sits at y=0 auto-stacks heavy cargo to y=1
+  const stacked = pickerModule.resolveGridHit(grid, FANGSHENG, 0, { x: -1.5, z: -2.0 }, 1.0, null);
+  assert.ok(stacked);
+  assert.deepEqual(stacked.origin, { x: 0, y: 1, z: 0 });
+  assert.equal(stacked.check.ok, true);
+
+  // Clicking on (1, *, 0) where fragile salt sits at y=0 returns crushes_fragile for red highlight
+  const crushed = pickerModule.resolveGridHit(grid, FANGSHENG, 0, { x: -0.5, z: -2.0 }, 1.0, null);
+  assert.ok(crushed);
+  assert.equal(crushed.check.ok, false);
+  assert.equal(crushed.check.reason, "crushes_fragile");
+
+  // Clicking far outside hull returns null
+  const miss = pickerModule.resolveGridHit(grid, FANGSHENG, 0, { x: 10, z: 10 }, 1.0, null);
+  assert.equal(miss, null);
+});

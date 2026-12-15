@@ -11,6 +11,48 @@ export interface PlaceableGridView {
   canPlace(definition: CargoDefinition, origin: VoxelOffset, rotation?: RotationY): PlacementResult;
 }
 
+export interface GridHitResolution {
+  origin: VoxelOffset;
+  check: PlacementResult;
+}
+
+export function resolveGridHit(
+  grid: PlaceableGridView,
+  definition: CargoDefinition,
+  rotation: RotationY,
+  localXZ: { x: number; z: number },
+  cellSize: number,
+  activeLayer: number | null = null
+): GridHitResolution | null {
+  const cx = (grid.dimensions.width - 1) / 2;
+  const cz = (grid.dimensions.length - 1) / 2;
+  const gx = Math.round(localXZ.x / cellSize + cx);
+  const gz = Math.round(localXZ.z / cellSize + cz);
+
+  if (gx < 0 || gx >= grid.dimensions.width || gz < 0 || gz >= grid.dimensions.length) {
+    return null;
+  }
+
+  if (activeLayer !== null) {
+    const origin = { x: gx, y: activeLayer, z: gz };
+    return { origin, check: grid.canPlace(definition, origin, rotation) };
+  }
+
+  let fallback: GridHitResolution | null = null;
+  for (let y = 0; y < grid.dimensions.height; y++) {
+    const origin = { x: gx, y, z: gz };
+    const check = grid.canPlace(definition, origin, rotation);
+    if (check.ok) {
+      return { origin, check };
+    }
+    // Prefer specific rule failures (crushes_fragile / out_of_bounds) over generic overlap
+    if (!fallback || check.reason === "crushes_fragile" || check.reason === "out_of_bounds") {
+      fallback = { origin, check };
+    }
+  }
+  return fallback;
+}
+
 export function findValidOrigins(
   grid: PlaceableGridView,
   definition: CargoDefinition,
