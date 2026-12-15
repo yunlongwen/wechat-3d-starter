@@ -293,6 +293,8 @@ export class PortScene {
     if (boatPrefab) {
       const boatModel = boatPrefab.create() as Laya.Sprite3D;
       boatModel.name = "BlenderQinBoat";
+      // Orient pointed Qin bow forward/up (-Z toward riverbank) so stern banner never overlaps top-right HUD
+      boatModel.transform.localRotationEuler = new Laya.Vector3(0, 180, 0);
       root.addChild(boatModel);
     } else {
       const hullMat = new Laya.BlinnPhongMaterial();
@@ -318,21 +320,21 @@ export class PortScene {
     this.warnRightBar.active = false;
     root.addChild(this.warnRightBar);
 
-    // Subtle golden deck grid lines
+    // Subtle golden deck grid lines raised cleanly above Blender deck planks
     const gridLineMat = new Laya.BlinnPhongMaterial();
-    gridLineMat.albedoColor = new Laya.Color(0.76, 0.62, 0.34, 1);
+    gridLineMat.albedoColor = new Laya.Color(0.84, 0.70, 0.36, 1);
     for (let ix = 0; ix <= dims.width; ix++) {
       const xPos = -gridW / 2 + ix * CELL_SIZE;
-      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.025, 0.015, gridL), "GridX");
+      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.028, 0.016, gridL), "GridX");
       line.meshRenderer.material = gridLineMat;
-      line.transform.localPosition = new Laya.Vector3(xPos, DECK_BASE_Y + 0.02, 0);
+      line.transform.localPosition = new Laya.Vector3(xPos, DECK_BASE_Y + 0.045, 0);
       root.addChild(line);
     }
     for (let iz = 0; iz <= dims.length; iz++) {
       const zPos = -gridL / 2 + iz * CELL_SIZE;
-      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(gridW, 0.015, 0.025), "GridZ");
+      const line = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(gridW, 0.016, 0.028), "GridZ");
       line.meshRenderer.material = gridLineMat;
-      line.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y + 0.02, zPos);
+      line.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y + 0.045, zPos);
       root.addChild(line);
     }
 
@@ -441,7 +443,9 @@ export class PortScene {
     this.dragGhostNode.removeChildren();
 
     const def = this.getSelectedCargo();
+    const showGuidePad = this.levelIndex === 0 && this.grid.getPlaced().length === 0;
     if (!def || !this.previewOrigin || this.departingTimer >= 0) return;
+    if (!this.isDraggingCargo && !showGuidePad) return;
 
     const cells = rotateVoxels(def.voxels, this.currentRotation).map((v) => ({
       x: this.previewOrigin!.x + v.x,
