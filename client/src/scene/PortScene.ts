@@ -202,20 +202,21 @@ export class PortScene {
     hull.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y / 2, 0);
     root.addChild(hull);
 
-    // Pointed Qin Bow (front -Z) & Stern rudder (back +Z)
+    // Symmetrical pointed Qin Bow (square rotated 45 deg so diagonal fits hullW cleanly)
     const bowMat = new Laya.BlinnPhongMaterial();
     bowMat.albedoColor = new Laya.Color(0.56, 0.15, 0.13, 1);
-    const bow = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(hullW * 0.62, 0.5, 0.75), "Bow");
+    const bowSide = hullW / Math.SQRT2;
+    const bow = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(bowSide, DECK_BASE_Y, bowSide), "Bow");
     bow.meshRenderer.material = bowMat;
-    bow.transform.localPosition = new Laya.Vector3(0, 0.34, -hullL / 2 - 0.25);
+    bow.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y / 2, -hullL / 2);
     bow.transform.localRotationEuler = new Laya.Vector3(0, 45, 0);
     root.addChild(bow);
 
     const goldMat = new Laya.BlinnPhongMaterial();
     goldMat.albedoColor = new Laya.Color(0.84, 0.68, 0.24, 1);
-    const prowOrnament = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.18, 0.55, 0.18), "ProwGold");
+    const prowOrnament = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(0.16, 0.5, 0.16), "ProwGold");
     prowOrnament.meshRenderer.material = goldMat;
-    prowOrnament.transform.localPosition = new Laya.Vector3(0, 0.68, -hullL / 2 - 0.58);
+    prowOrnament.transform.localPosition = new Laya.Vector3(0, DECK_BASE_Y + 0.25, -hullL / 2 - hullW * 0.48);
     root.addChild(prowOrnament);
 
     const stern = new Laya.MeshSprite3D(Laya.PrimitiveMesh.createBox(hullW * 0.85, 0.36, 0.32), "Stern");
@@ -552,8 +553,21 @@ export class PortScene {
     const H = Math.max(560, Laya.stage.height);
     const pad = 10;
     const innerW = W - pad * 2;
-    // Leave WeChat capsule safe area at top-right
-    const topSafeY = 44;
+    // Dynamically avoid WeChat top-right capsule button on real devices
+    let topSafeY = 48;
+    const g = globalThis as any;
+    if (typeof g.wx !== "undefined" && typeof g.wx.getMenuButtonBoundingClientRect === "function") {
+      try {
+        const rect = g.wx.getMenuButtonBoundingClientRect();
+        const sys = typeof g.wx.getSystemInfoSync === "function" ? g.wx.getSystemInfoSync() : null;
+        const screenW = sys?.windowWidth || 390;
+        if (rect && typeof rect.bottom === "number") {
+          topSafeY = Math.max(48, Math.round((rect.bottom * W) / screenW) + 8);
+        }
+      } catch {
+        topSafeY = 88;
+      }
+    }
 
     const hud = (this.hudRoot = new Laya.Sprite());
     hud.name = "DaqinHud";
@@ -783,11 +797,17 @@ export class PortScene {
     g.drawLine(cx - rOuter + 4, cy, cx + rOuter - 4, cy, "#5c5346", 1);
     g.drawLine(cx, cy - rOuter + 4, cx, cy + rOuter - 4, "#5c5346", 1);
 
-    // Signed normalized dot position
+    // Signed normalized dot position clamped strictly inside outer compass circle
     const sx = rollMoment === 0 ? 0 : rollMoment > 0 ? 1 : -1;
     const sz = pitchMoment === 0 ? 0 : pitchMoment > 0 ? 1 : -1;
-    const dx = Math.max(-1, Math.min(1, sx * rollRatio)) * (rOuter - 5);
-    const dy = Math.max(-1, Math.min(1, sz * pitchRatio)) * (rOuter - 5);
+    const maxR = rOuter - 6;
+    let dx = sx * rollRatio * maxR;
+    let dy = sz * pitchRatio * maxR;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR && dist > 0) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
     const dotColor =
       status === "capsized" || status === "critical"
         ? "#ff4d4f"
