@@ -1,0 +1,12 @@
+[Unit]
+Description=Codex conversation compaction guard for %i
+
+[Service]
+ExecStart=/usr/bin/python3 -EP %h/.local/share/game-context/context_guard.py %i
+UMask=0077
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
