@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "m6": "node m6/build.mjs && node playwright-smoke.mjs ../artifacts/m6/web --m6",
+    "m7": "node m7/build.mjs && node playwright-smoke.mjs ../artifacts/m7/web --m7",
+    "qin": "node qin/build.mjs && node playwright-smoke.mjs ../artifacts/qin/web --qin",
     "assets": "node assets-sync.mjs",
     "test:web": "node playwright-smoke.mjs",
     "preview:wechat": "node wechat-preview.mjs"

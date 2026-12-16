@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createReadStream, mkdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
+import { homedir } from "node:os";
 import { chromium } from "playwright";
 
 const buildDirectory = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith("--")) ?? path.join(import.meta.dirname, "../artifacts/m4.0.2/web"));
@@ -48,13 +49,15 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
 let browser;
 try {
-    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+    const prototype = process.argv.includes("--m6") || process.argv.includes("--m7") || process.argv.includes("--qin");
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+        (prototype ? path.join(homedir(), ".local/share/game-chromium/chromium") : undefined);
     browser = await chromium.launch({
         headless: true,
         executablePath,
         args: ["--no-sandbox", "--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"]
     });
-    const page = await browser.newPage({ viewport: { width: 1000, height: 750 } });
+    const page = await browser.newPage(prototype ? { viewport: { width: 390, height: 844 }, hasTouch: true } : { viewport: { width: 1000, height: 750 } });
     const pageErrors = [];
     const assetOrigin = "https://wechat-game.s3.bitiful.net/dev/probe/";
     const downloads = [];
@@ -71,7 +74,8 @@ try {
 
     const address = server.address();
     assert.ok(address && typeof address !== "string");
-    const response = await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "load" });
+    const entry = process.argv.includes("--qin") ? `http://127.0.0.1:${address.port}/?quick=1&seed=42` : `http://127.0.0.1:${address.port}/`;
+    const response = await page.goto(entry, { waitUntil: "load" });
     assert.equal(response.status(), 200, "game entry should load");
     function playerPosition() {
         const player = window.Laya?.stage?.getChildByName("Scene3D")?.getChildByName("Player");
@@ -98,6 +102,24 @@ try {
         throw error;
     }
     await page.locator("#splash").waitFor({ state: "detached", timeout: 10000 });
+    if (prototype) {
+        if (process.argv.includes("--qin")) {
+            const { playQin } = await import("./qin/playtest.mjs");
+            await playQin(page, screenshotDirectory);
+        } else {
+            const { playBridge } = await import(process.argv.includes("--m7") ? "./m7/playtest.mjs" : "./m6/playtest.mjs");
+            await playBridge(page, screenshotDirectory, playerPosition);
+        }
+    } else {
+        await playStarter(page, playerPosition, downloads);
+    }
+    assert.deepEqual(pageErrors, [], "browser should report no JavaScript or console errors");
+} finally {
+    await browser?.close();
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+}
+
+async function playStarter(page, playerPosition, downloads) {
     const waitTexture = state => page.waitForFunction(expected =>
         window.Laya.stage.getChildByName("TextureControls")?.getChildByName("TextureStatus")?.text === expected,
         state, { timeout: 15000 });
@@ -195,10 +217,5 @@ try {
         assert.ok(downloads.filter(status => status === 200).length >= 2, "both remote versions should download");
         console.log({ downloads, remote: "A → offline → retry B → A → 404 → retry A" });
     }
-    assert.deepEqual(pageErrors, [], "browser should report no JavaScript or console errors");
-
     console.log(JSON.stringify({ before, after, afterRelease, cancelled, resumed, screenshots: screenshotDirectory, browser: "passed" }, null, 2));
-} finally {
-    await browser?.close();
-    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }

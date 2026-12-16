@@ -42,6 +42,20 @@ PATH="$PWD/.venv/bin:$PATH" node tools/wechat-preview.mjs --wood
 
 二维码输出到 `artifacts/private/preview-m5-wood.png`，仅供有权限的测试者扫码。此操作不提审、不发布。
 
+## M6 海上跳桥体验样场
+
+完成快速开始中的工具安装后，运行 `npm run --prefix tools m6`。它在临时工程里构建 Web 和微信小游戏，用 Chromium 试玩，并在 `artifacts/m6/web/screenshots/` 保存七张图。默认使用本机 `~/.local/share/game-chromium/chromium`，可用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 覆盖。原货箱入口保留。
+
+运行 `python3 -m http.server 8080 --bind 127.0.0.1 --directory artifacts/m6/web` 后在浏览器打开 `http://127.0.0.1:8080/`。按住上滑加速，左右拖动选路，落水自动复位，过门后再按一次重试。已配置微信预览的开发者可运行 `node tools/wechat-preview.mjs --m6`。详见 [M6 技能与验收记录](docs/validation/m6.md)。
+
+## M7 跃浪信使一关精品样板
+
+在 M6 基础上加入远程贴图、四类音效、微信/Web 震动、开局提示与结果横幅，保留高低双路线核心循环。运行 `python3 -m http.server 8080 --bind 127.0.0.1 --directory artifacts/m7/web` 后浏览器打开 `http://127.0.0.1:8080/`；微信预览执行 `node tools/wechat-preview.mjs --m7`。素材程序化生成并托管在缤纷云 `m7/`。详见 [M7 验收记录](docs/validation/m7.md)。
+
+## QIN 秦弩守关灰盒
+
+正式游戏《秦弩守关》（战国·秦始皇幻想，3D 自动射箭构筑）灰盒 v2：单指拖动走位、自动射箭、升级三选一（穿透/散射/爆裂 + 疾射/连弩/会心）、骑兵/巨狼/Boss 与局内金币、烽火 HP、胜负与重试。运行 `python3 -m http.server 8080 --bind 127.0.0.1 --directory artifacts/qin/web` 后浏览器打开 `http://127.0.0.1:8080/?quick=1&seed=42`；微信预览执行 `node tools/wechat-preview.mjs --qin`。设计定稿见 [QIN 设计](docs/superpowers/specs/2026-12-16-qin-crossbow-design.md)，迭代记录见 [QIN 灰盒验证](docs/validation/qin.md)。
+
 ## M1–M5 阶段快照
 
 | 目录 | 内容 |

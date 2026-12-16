@@ -1,0 +1,674 @@
+const { regClass, Vector3, Color, PrimitiveMesh } = Laya;
+
+@regClass()
+export class Main extends Laya.Script {
+    private scene: Laya.Scene3D;
+    private camera: Laya.Camera;
+    private player: Laya.MeshSprite3D;
+    private fireBase: Laya.MeshSprite3D;
+    private fireFlame: Laya.MeshSprite3D;
+    private crossbow: Laya.MeshSprite3D;
+    private enemies: Enemy[] = [];
+    private arrows: Arrow[] = [];
+    private sparks: Laya.MeshSprite3D[] = [];
+    private hpBarFill: Laya.Sprite;
+    private waveText: Laya.Text;
+    private coinText: Laya.Text;
+    private hintText: Laya.Text;
+    private resultText: Laya.Text;
+    private cards: UpgradeCard[] = [];
+    private upgradeChoices: UpgradeChoice[] = [];
+    private upgradesTaken: string[] = [];
+    private finger: number | null = null;
+    private origin = { x: 0, y: 0 };
+    private startWorld = { x: 0, z: -3 };
+    private moveTarget = { x: 0, z: -3 };
+    private fireHp = 100;
+    private wave = 0;
+    private spawnQueue = 0;
+    private spawnTimer = 0;
+    private shootTimer = 0;
+    private shootInterval = 0.4;
+    private elapsed = 0;
+    private coins = 0;
+    private kills = 0;
+    private killsSinceUpgrade = 0;
+    private enemySeq = 0;
+    private spawnedInWave = 0;
+    private pierce = 0;
+    private scatter = 0;
+    private boom = 0;
+    private multi = 0;
+    private critChance = 0;
+    private lastShotCount = 1;
+    private shotStats = { shots: 0, arrows: 0 };
+    private bossSpawned = false;
+    private statPierceHits = 0;
+    private statBoomHits = 0;
+    private statCrits = 0;
+    private totalArrowHits = 0;
+    private state: "play" | "upgrade" | "win" | "lose" = "play";
+    private seed = 0;
+    private rndState = 0;
+    private rndPreview: number[] = [];
+
+    onStart(): void {
+        this.seed = this.readSeed();
+        this.rndState = this.seed >>> 0;
+        for (let index = 0; index < 5; index++) this.rndPreview.push(this.rnd());
+        this.scene = Laya.stage.getChildByName("Scene3D") as Laya.Scene3D;
+        this.scene.ambientColor = new Color(0.7, 0.72, 0.7, 1);
+        this.camera = this.scene.getChildByName("Main Camera") as Laya.Camera;
+        this.camera.clearColor = new Color(0.66, 0.8, 0.92, 1);
+        this.camera.transform.position = new Vector3(0, 15, -9);
+        this.camera.transform.rotationEuler = new Vector3(-57, 0, 0);
+        this.buildMap();
+        this.buildPlayer();
+        this.buildSparks();
+        this.buildFire();
+        this.buildArrows();
+        this.buildText();
+        this.startWave(1);
+        Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.press);
+        Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.move);
+        Laya.stage.on(Laya.Event.MOUSE_UP, this, this.release);
+        Laya.stage.on(Laya.Event.BLUR, this, this.pause);
+        (globalThis as any).__qinDebug = () => ({
+            state: this.state,
+            seed: this.seed,
+            rndPreview: this.rndPreview.slice(),
+            wave: this.wave,
+            coins: this.coins,
+            kills: this.kills,
+            upgradesTaken: this.upgradesTaken.slice(),
+            upgradeChoices: this.upgradeChoices.map(choice => choice.id),
+            cards: this.cards.map(card => ({ id: card.id, x: card.x, y: card.y, width: card.width, height: card.height, visible: card.visible })),
+            enemies: this.enemies.map(enemy => ({
+                id: enemy.id, type: enemy.type, hp: enemy.hp,
+                x: enemy.node.transform.position.x, z: enemy.node.transform.position.z
+            })),
+            finger: this.finger,
+            origin: { x: this.origin.x, y: this.origin.y },
+            moveTarget: { x: this.moveTarget.x, z: this.moveTarget.z },
+            activeArrows: this.arrows.filter(arrow => arrow.node.active).length,
+            lastShotCount: this.lastShotCount,
+            shotStats: { shots: this.shotStats.shots, arrows: this.shotStats.arrows },
+            bossSpawned: this.bossSpawned,
+            statPierceHits: this.statPierceHits,
+            statBoomHits: this.statBoomHits,
+            statCrits: this.statCrits,
+            pierceLevel: this.pierce,
+            totalArrowHits: this.totalArrowHits,
+            maxArrowHits: this.arrows.reduce((max, arrow) => Math.max(max, arrow.hitIds.length), 0)
+        });
+    }
+
+    private readSeed(): number {
+        const search = String(location?.search ?? "");
+        const match = search.match(/[?&]seed=(\d+)/);
+        if (match) return Number(match[1]) >>> 0;
+        return Math.floor(Math.random() * 1e9) >>> 0;
+    }
+
+    private rnd(): number {
+        this.rndState = (this.rndState + 0x6D2B79F5) >>> 0;
+        let t = this.rndState;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    }
+
+    private mesh(shape: Laya.Mesh, tint: number, x: number, y: number, z: number, scale = 1): Laya.MeshSprite3D {
+        const node = new Laya.MeshSprite3D(shape);
+        const material = new Laya.BlinnPhongMaterial();
+        material.albedoColor = new Color((tint >> 16) / 255, ((tint >> 8) & 255) / 255, (tint & 255) / 255, 1);
+        node.meshRenderer.sharedMaterial = material;
+        node.transform.localPosition = new Vector3(x, y, z);
+        node.transform.localScale = new Vector3(scale, scale, scale);
+        this.scene.addChild(node);
+        return node;
+    }
+
+    private box(width: number, height: number, length: number, tint: number, x: number, y: number, z: number): Laya.MeshSprite3D {
+        const node = new Laya.MeshSprite3D(PrimitiveMesh.createBox(width, height, length));
+        const material = new Laya.BlinnPhongMaterial();
+        material.albedoColor = new Color((tint >> 16) / 255, ((tint >> 8) & 255) / 255, (tint & 255) / 255, 1);
+        node.meshRenderer.sharedMaterial = material;
+        node.transform.localPosition = new Vector3(x, y, z);
+        this.scene.addChild(node);
+        return node;
+    }
+
+    private buildMap(): void {
+        this.box(30, 0.2, 44, 0x7d9a5e, 0, -0.1, -18);
+        for (let index = -12; index <= 12; index += 6) {
+            this.box(0.4, 2.6, 30, 0x5b6b52, index, 1.2, -26);
+        }
+        this.box(2.4, 3.4, 1.6, 0x4a5568, -5, 1.7, -1);
+        this.box(2.4, 3.4, 1.6, 0x4a5568, 5, 1.7, -1);
+    }
+
+    private buildPlayer(): void {
+        this.player = this.mesh(PrimitiveMesh.createSphere(0.5, 10, 14), 0xb5651d, 0, 0.5, -3);
+        this.player.name = "Player";
+        this.crossbow = this.mesh(PrimitiveMesh.createBox(0.16, 0.16, 0.8), 0x3a2a18, 0, 0.4, -3.36);
+        this.crossbow.name = "Crossbow";
+        this.player.addChild(this.crossbow);
+        this.crossbow.transform.localPosition = new Vector3(0, 0, -0.36);
+    }
+
+    private buildSparks(): void {
+        for (let index = 0; index < 12; index++) {
+            const node = this.mesh(PrimitiveMesh.createSphere(0.14, 6, 8), 0xffd166, 0, 0.5, 0);
+            node.active = false;
+            this.sparks.push(node);
+        }
+    }
+
+    private buildFire(): void {
+        this.fireBase = this.box(2.6, 2.2, 2.6, 0x6b7280, 0, 1.1, 0);
+        this.fireBase.name = "FireBase";
+        this.fireFlame = this.mesh(PrimitiveMesh.createSphere(0.7, 8, 10), 0xff8c1a, 0, 2.6, 0);
+        this.fireFlame.name = "FireFlame";
+    }
+
+    private buildArrows(): void {
+        for (let index = 0; index < 40; index++) {
+            const node = this.mesh(PrimitiveMesh.createCylinder(0.05, 0.7, 6), 0xf2c94c, 0, 0.5, 0);
+            node.active = false;
+            this.arrows.push({ node, vx: 0, vz: 0, life: 0, pierce: 0, explode: false, damage: 1, hitIds: [] });
+        }
+    }
+
+    private buildText(): void {
+        const width = Laya.stage.width || 720;
+        this.hintText = new Laya.Text();
+        this.hintText.name = "HintText";
+        this.hintText.text = "拖动走位 · 自动射箭 · 守住烽火";
+        this.hintText.fontSize = 24;
+        this.hintText.color = "#ffffff";
+        this.hintText.stroke = 2;
+        this.hintText.strokeColor = "#3a2a18";
+        this.hintText.bgColor = "rgba(30, 40, 30, 0.55)";
+        this.hintText.align = "center";
+        this.hintText.width = width;
+        this.hintText.pos(0, 60);
+        Laya.stage.addChild(this.hintText);
+
+        const bar = new Laya.Sprite();
+        bar.name = "FireBar";
+        bar.pos((width - 220) / 2, 108);
+        bar.graphics.drawRect(0, 0, 220, 14, "rgba(30, 40, 30, 0.6)", "#3a2a18", 2);
+        Laya.stage.addChild(bar);
+        this.hpBarFill = new Laya.Sprite();
+        this.hpBarFill.name = "FireBarFill";
+        this.hpBarFill.pos((width - 220) / 2 + 2, 110);
+        Laya.stage.addChild(this.hpBarFill);
+
+        this.waveText = new Laya.Text();
+        this.waveText.name = "WaveText";
+        this.waveText.fontSize = 22;
+        this.waveText.color = "#ffd166";
+        this.waveText.stroke = 1;
+        this.waveText.strokeColor = "#3a2a18";
+        this.waveText.align = "center";
+        this.waveText.width = width;
+        this.waveText.pos(0, 134);
+        Laya.stage.addChild(this.waveText);
+
+        this.coinText = new Laya.Text();
+        this.coinText.name = "CoinText";
+        this.coinText.fontSize = 20;
+        this.coinText.color = "#ffe08a";
+        this.coinText.stroke = 1;
+        this.coinText.strokeColor = "#3a2a18";
+        this.coinText.align = "right";
+        this.coinText.width = 120;
+        this.coinText.pos(width - 128, 136);
+        Laya.stage.addChild(this.coinText);
+
+        this.resultText = new Laya.Text();
+        this.resultText.name = "ResultText";
+        this.resultText.fontSize = 40;
+        this.resultText.color = "#ffd166";
+        this.resultText.stroke = 3;
+        this.resultText.strokeColor = "#3a2a18";
+        this.resultText.bgColor = "rgba(30, 40, 30, 0.6)";
+        this.resultText.align = "center";
+        this.resultText.width = width;
+        this.resultText.pos(0, 320);
+        this.resultText.visible = false;
+        Laya.stage.addChild(this.resultText);
+    }
+
+    private buildCard(index: number): UpgradeCard {
+        const sprite = new Laya.Sprite();
+        sprite.name = "UpgradeCard";
+        sprite.size(200, 150);
+        sprite.graphics.drawRect(0, 0, 200, 150, "rgba(24, 34, 28, 0.94)", "#ffd166", 2);
+        const title = new Laya.Text();
+        title.fontSize = 24;
+        title.color = "#ffd166";
+        title.stroke = 1;
+        title.strokeColor = "#3a2a18";
+        title.align = "center";
+        title.width = 200;
+        title.pos(0, 22);
+        sprite.addChild(title);
+        const desc = new Laya.Text();
+        desc.fontSize = 15;
+        desc.color = "#cfd8c3";
+        desc.align = "center";
+        desc.width = 190;
+        desc.wordWrap = true;
+        desc.pos(5, 64);
+        sprite.addChild(desc);
+        sprite.visible = false;
+        Laya.stage.addChild(sprite);
+        const card: UpgradeCard = { sprite, title, desc, id: "", x: 0, y: 0, width: 200, height: 150, visible: false };
+        this.cards.push(card);
+        return card;
+    }
+
+    private startWave(number: number): void {
+        this.wave = number;
+        const quick = /[?&]quick=1/.test(String(location?.search ?? ""));
+        this.spawnQueue = quick ? [3, 4, 6][number - 1] : [8, 14, 18][number - 1];
+        this.spawnedInWave = 0;
+        this.waveText.text = `第 ${number} 波来袭`;
+    }
+
+    private spawnEnemy(): void {
+        this.spawnedInWave++;
+        const boss = this.wave === 3 && this.spawnQueue === 1;
+        const roll = this.rnd();
+        let type: "infantry" | "cavalry" | "wolf" | "boss";
+        if (boss) { type = "boss"; this.bossSpawned = true; }
+        else if (this.wave === 1) type = "infantry";
+        else if (this.wave === 2) type = this.spawnedInWave <= 2
+            ? (this.spawnedInWave === 1 ? "infantry" : "cavalry")
+            : roll < 0.5 ? "infantry" : "cavalry";
+        else if (this.wave === 3) type = this.spawnedInWave === 1 ? "infantry"
+            : this.spawnedInWave === 2 ? "cavalry"
+                : this.spawnedInWave === 3 ? "wolf"
+                    : roll < 0.4 ? "infantry" : roll < 0.7 ? "cavalry" : "wolf";
+        else type = "infantry";
+        const table: Record<string, { hp: number; speed: number; radius: number; attack: number; tint: number; coins: number }> = {
+            infantry: { hp: 3, speed: 1.5, radius: 0.55, attack: 5, tint: 0xa33b2e, coins: 1 },
+            cavalry: { hp: 2, speed: 2.6, radius: 0.5, attack: 6, tint: 0x2e86ab, coins: 2 },
+            wolf: { hp: 2, speed: 2.2, radius: 0.45, attack: 6, tint: 0x8d99ae, coins: 2 },
+            boss: { hp: 14, speed: 0.9, radius: 1.15, attack: 9, tint: 0x8b1a1a, coins: 25 }
+        };
+        const entry = table[type];
+        const spawnRoll = this.rnd();
+        const spawn = spawnRoll < 0.55
+            ? { x: (this.rnd() - 0.5) * 14, z: -36 }
+            : spawnRoll < 0.775
+                ? { x: -14.5, z: -26 - this.rnd() * 8 }
+                : { x: 14.5, z: -26 - this.rnd() * 8 };
+        const node = this.mesh(PrimitiveMesh.createSphere(entry.radius, 8, 10), entry.tint, spawn.x, entry.radius, spawn.z);
+        node.name = "Enemy";
+        this.enemySeq++;
+        this.enemies.push({
+            node, id: this.enemySeq, type, hp: entry.hp, speed: entry.speed,
+            radius: entry.radius, attack: entry.attack, coins: entry.coins, flash: 0, color: entry.tint
+        });
+    }
+
+    private pickUpgrades(): UpgradeChoice[] {
+        const pool: UpgradeChoice[] = [
+            { id: "pierce", name: "穿透箭", desc: "箭矢贯穿敌人" },
+            { id: "scatter", name: "散射", desc: "一次射三箭" },
+            { id: "boom", name: "爆裂箭", desc: "命中溅射伤害" },
+            { id: "speed", name: "疾射", desc: "攻速 +25%" },
+            { id: "multi", name: "连弩", desc: "弹数 +1" },
+            { id: "crit", name: "会心", desc: "暴击 +25%" }
+        ];
+        const picked: UpgradeChoice[] = [];
+        const indices = [0, 1, 2, 3, 4, 5];
+        for (let index = 0; index < 3; index++) {
+            const j = Math.floor(this.rnd() * indices.length);
+            picked.push(pool[indices.splice(j, 1)[0]]);
+        }
+        return picked;
+    }
+
+    private openUpgrade(): void {
+        this.upgradeChoices = this.pickUpgrades();
+        const width = Laya.stage.width || 720;
+        const height = Laya.stage.height || 1280;
+        const gap = 10;
+        const cardWidth = Math.min(200, Math.floor((width - 40) / 3));
+        const cardHeight = 150;
+        const total = cardWidth * 3 + gap * 2;
+        const startX = (width - total) / 2;
+        const y = (height - cardHeight) / 2 - 80;
+        for (let index = 0; index < 3; index++) {
+            const card = this.cards[index] ?? this.buildCard(index);
+            const choice = this.upgradeChoices[index];
+            card.id = choice.id;
+            card.width = cardWidth;
+            card.height = cardHeight;
+            card.x = startX + index * (cardWidth + gap);
+            card.y = y;
+            card.visible = true;
+            card.sprite.size(cardWidth, cardHeight);
+            card.sprite.graphics.clear();
+            card.sprite.graphics.drawRect(0, 0, cardWidth, cardHeight, "rgba(24, 34, 28, 0.94)", "#ffd166", 2);
+            card.sprite.pos(card.x, card.y);
+            card.sprite.visible = true;
+            card.title.text = choice.name;
+            card.title.width = cardWidth;
+            card.desc.text = choice.desc;
+            card.desc.width = cardWidth - 10;
+        }
+        this.state = "upgrade";
+    }
+
+    private applyUpgrade(card: UpgradeCard): void {
+        this.upgradesTaken.push(card.id);
+        switch (card.id) {
+            case "pierce": this.pierce++; break;
+            case "scatter": this.scatter++; break;
+            case "boom": this.boom++; break;
+            case "speed": this.shootInterval = Math.max(0.14, this.shootInterval - 0.08); break;
+            case "multi": this.multi++; break;
+            case "crit": this.critChance = Math.min(0.75, this.critChance + 0.25); break;
+        }
+        for (const item of this.cards) item.visible = false;
+        this.state = "play";
+    }
+
+    private shoot(): void {
+        let target: Enemy | null = null;
+        let best = Infinity;
+        for (const enemy of this.enemies) {
+            const distance = Math.hypot(enemy.node.transform.position.x - this.player.transform.position.x,
+                enemy.node.transform.position.z - this.player.transform.position.z);
+            if (distance < best) { best = distance; target = enemy; }
+        }
+        if (!target) return;
+        const shots = Math.min(7, 1 + this.multi + this.scatter * 2);
+        const from = this.player.transform.position;
+        const to = target.node.transform.position;
+        const baseAngle = Math.atan2(to.x - from.x, to.z - from.z);
+        const spread = shots > 1 ? (this.scatter > 0 ? 0.55 : 0.22) : 0;
+        let fired = 0;
+        for (let index = 0; index < shots; index++) {
+            const arrow = this.arrows.find(item => !item.node.active);
+            if (!arrow) break;
+            const angle = shots === 1 ? baseAngle : baseAngle + (index / (shots - 1) - 0.5) * spread;
+            fired++;
+            arrow.node.active = true;
+            arrow.node.transform.position = new Vector3(from.x, 0.55, from.z);
+            arrow.vx = Math.sin(angle) * 20;
+            arrow.vz = Math.cos(angle) * 20;
+            arrow.life = 1.3;
+            arrow.pierce = this.pierce;
+            arrow.explode = this.boom > 0;
+            arrow.damage = 1;
+            arrow.hitIds = [];
+            arrow.node.transform.rotationEuler = new Vector3(0, angle * 57.3, 0);
+        }
+        this.lastShotCount = fired;
+        this.shotStats.shots++;
+        this.shotStats.arrows += fired;
+    }
+
+    private press(event: Laya.Event): void {
+        if (this.finger !== null) return;
+        if (this.resultText.visible) { this.restart(); return; }
+        if (this.state === "upgrade") {
+            for (const card of this.cards) {
+                if (!card.visible) continue;
+                if (event.stageX >= card.x && event.stageX <= card.x + card.width &&
+                    event.stageY >= card.y && event.stageY <= card.y + card.height) {
+                    this.applyUpgrade(card);
+                    return;
+                }
+            }
+            return;
+        }
+        if (this.state !== "play") return;
+        this.finger = event.touchId;
+        this.origin = { x: event.stageX, y: event.stageY };
+        this.startWorld.x = this.player.transform.position.x;
+        this.startWorld.z = this.player.transform.position.z;
+        this.moveTarget = { x: this.startWorld.x, z: this.startWorld.z };
+        this.hintText.visible = false;
+    }
+
+    private move(event: Laya.Event): void {
+        if (event.touchId !== this.finger || this.state !== "play") return;
+        const scale = 16 / Math.min(Laya.stage.width, Laya.stage.height);
+        this.moveTarget.x = this.startWorld.x + (event.stageX - this.origin.x) * scale;
+        this.moveTarget.z = this.startWorld.z + (event.stageY - this.origin.y) * scale;
+    }
+
+    private release(event: Laya.Event): void {
+        if (event.touchId === this.finger) this.finger = null;
+    }
+
+    private pause(): void {
+        this.finger = null;
+    }
+
+    private restart(): void {
+        for (const enemy of this.enemies) this.scene.removeChild(enemy.node);
+        this.enemies = [];
+        this.fireHp = 100;
+        this.state = "play";
+        this.resultText.visible = false;
+        this.coins = 0;
+        this.kills = 0;
+        this.killsSinceUpgrade = 0;
+        this.pierce = 0;
+        this.scatter = 0;
+        this.boom = 0;
+        this.multi = 0;
+        this.critChance = 0;
+        this.shootInterval = 0.4;
+        this.lastShotCount = 1;
+        this.shotStats = { shots: 0, arrows: 0 };
+        this.statPierceHits = 0;
+        this.statBoomHits = 0;
+        this.statCrits = 0;
+        this.upgradesTaken = [];
+        for (const card of this.cards) card.visible = false;
+        this.player.transform.position = new Vector3(0, 0.5, -3);
+        this.moveTarget = { x: 0, z: -3 };
+        this.startWave(1);
+    }
+
+    onUpdate(): void {
+        if (!this.player) return;
+        const delta = Math.min(0.1, Laya.timer.delta / 1000);
+        this.elapsed += delta;
+        this.fireFlame.transform.localScale = new Vector3(1 + Math.sin(this.elapsed * 7) * 0.12, 1 + Math.sin(this.elapsed * 9) * 0.15, 1);
+        this.coinText.text = `金币 ${this.coins}`;
+        if (this.state !== "play") return;
+        const position = this.player.transform.position;
+        const target = this.moveTarget;
+        position.x += Math.max(-12 * delta, Math.min(12 * delta, target.x - position.x));
+        position.z += Math.max(-12 * delta, Math.min(12 * delta, target.z - position.z));
+        position.x = Math.max(-11, Math.min(11, position.x));
+        position.z = Math.max(-9, Math.min(1.5, position.z));
+        let nearest: Enemy | null = null;
+        let best = Infinity;
+        for (const enemy of this.enemies) {
+            const distance = Math.hypot(enemy.node.transform.position.x - position.x,
+                enemy.node.transform.position.z - position.z);
+            if (distance < best) { best = distance; nearest = enemy; }
+        }
+        if (nearest) {
+            this.crossbow.transform.rotationEuler = new Vector3(0,
+                Math.atan2(nearest.node.transform.position.x - position.x,
+                    nearest.node.transform.position.z - position.z) * 57.3, 0);
+        }
+        this.shootTimer -= delta;
+        if (this.shootTimer <= 0) { this.shoot(); this.shootTimer = this.shootInterval; }
+        for (const spark of this.sparks) {
+            if (!spark.active) continue;
+            spark.transform.localScale = new Vector3(spark.transform.localScale.x + delta * 3,
+                spark.transform.localScale.y + delta * 3, spark.transform.localScale.z + delta * 3);
+            if (spark.transform.localScale.x > 1.6) spark.active = false;
+        }
+        for (const arrow of this.arrows) {
+            if (!arrow.node.active) continue;
+            arrow.life -= delta;
+            if (arrow.life <= 0) { arrow.node.active = false; continue; }
+            const arrowPosition = arrow.node.transform.position;
+            arrowPosition.x += arrow.vx * delta;
+            arrowPosition.z += arrow.vz * delta;
+            arrow.node.transform.rotationEuler = new Vector3(arrow.node.transform.rotationEuler.x,
+                arrow.node.transform.rotationEuler.y, arrow.node.transform.rotationEuler.z + delta * 900);
+            arrow.node.transform.position = arrowPosition;
+            const hit = this.enemies.find(enemy =>
+                !arrow.hitIds.includes(enemy.id) &&
+                Math.hypot(enemy.node.transform.position.x - arrowPosition.x,
+                    enemy.node.transform.position.z - arrowPosition.z) < enemy.radius + 0.2);
+            if (!hit) continue;
+            arrow.hitIds.push(hit.id);
+            this.totalArrowHits++;
+            let damage = arrow.damage;
+            if (this.rnd() < this.critChance) { damage *= 2; this.statCrits++; }
+            hit.hp -= damage;
+            hit.flash = 0.15;
+            hit.node.meshRenderer.sharedMaterial.albedoColor = new Color(1.2, 1.2, 1.2, 1);
+            hit.node.transform.position = new Vector3(hit.node.transform.position.x, hit.radius,
+                hit.node.transform.position.z + 0.35);
+            const spark = this.sparks.find(item => !item.active);
+            if (spark) {
+                spark.active = true;
+                spark.transform.position = new Vector3(hit.node.transform.position.x, hit.radius + 0.3,
+                    hit.node.transform.position.z);
+                spark.transform.localScale = new Vector3(0.4, 0.4, 0.4);
+            }
+            try { Laya.SoundManager.playSound("https://wechat-game.s3.bitiful.net/m7/land.wav", 1); } catch { /* 忽略 */ }
+            const wx = (globalThis as any).wx;
+            try { if (wx?.vibrateShort) wx.vibrateShort({ type: "light" }); } catch { /* 忽略 */ }
+            if (arrow.explode) {
+                for (const other of this.enemies) {
+                    if (other === hit || other.hp <= 0) continue;
+                    if (Math.hypot(other.node.transform.position.x - hit.node.transform.position.x,
+                        other.node.transform.position.z - hit.node.transform.position.z) < 2.2) {
+                        other.hp -= 2;
+                        other.flash = 0.15;
+                        other.node.meshRenderer.sharedMaterial.albedoColor = new Color(1.2, 1.2, 1.2, 1);
+                        this.statBoomHits++;
+                    }
+                }
+            }
+            if (arrow.hitIds.length > 1) this.statPierceHits++;
+            if (arrow.pierce > 0) {
+                arrow.pierce--;
+                const next = this.enemies.find(enemy => !arrow.hitIds.includes(enemy.id));
+                if (next) {
+                    const arrowPosition2 = arrow.node.transform.position;
+                    const nextPosition = next.node.transform.position;
+                    const direction = Math.hypot(nextPosition.x - arrowPosition2.x, nextPosition.z - arrowPosition2.z) || 1;
+                    arrow.vx = (nextPosition.x - arrowPosition2.x) / direction * 20;
+                    arrow.vz = (nextPosition.z - arrowPosition2.z) / direction * 20;
+                    arrow.life = Math.min(arrow.life, 0.9);
+                    arrow.node.transform.rotationEuler = new Vector3(0, Math.atan2(arrow.vx, arrow.vz) * 57.3, 0);
+                } else {
+                    arrow.node.active = false;
+                }
+            } else {
+                arrow.node.active = false;
+            }
+        }
+        const dead = this.enemies.filter(enemy => enemy.hp <= 0);
+        for (const enemy of dead) {
+            this.scene.removeChild(enemy.node);
+            this.enemies.splice(this.enemies.indexOf(enemy), 1);
+            this.coins += enemy.coins;
+            this.kills++;
+            this.killsSinceUpgrade++;
+            if (this.killsSinceUpgrade >= 4 && this.state === "play") {
+                this.killsSinceUpgrade = 0;
+                this.openUpgrade();
+            }
+        }
+        if (this.spawnQueue > 0) {
+            this.spawnTimer -= delta;
+            if (this.spawnTimer <= 0) { this.spawnEnemy(); this.spawnQueue--; this.spawnTimer = 0.6; }
+        }
+        for (const enemy of this.enemies) {
+            if (enemy.flash > 0) {
+                enemy.flash -= delta;
+                if (enemy.flash <= 0) {
+                    enemy.node.meshRenderer.sharedMaterial.albedoColor = new Color(
+                        (enemy.color >> 16) / 255, ((enemy.color >> 8) & 255) / 255, (enemy.color & 255) / 255, 1);
+                }
+            }
+            const enemyPosition = enemy.node.transform.position;
+            const toFire = Math.hypot(enemyPosition.x, enemyPosition.z);
+            if (toFire > enemy.radius + 1.1) {
+                enemyPosition.x += -enemyPosition.x / toFire * enemy.speed * delta;
+                enemyPosition.z += -enemyPosition.z / toFire * enemy.speed * delta;
+                enemy.node.transform.position = enemyPosition;
+            } else {
+                this.fireHp -= enemy.attack * delta;
+            }
+        }
+        if (this.fireHp <= 0) {
+            this.fireHp = 0;
+            this.state = "lose";
+            this.resultText.text = "关破…烽火熄灭了";
+            this.resultText.visible = true;
+        } else if (this.spawnQueue === 0 && this.enemies.length === 0 && this.wave < 3) {
+            this.startWave(this.wave + 1);
+        } else if (this.spawnQueue === 0 && this.enemies.length === 0 && this.wave === 3) {
+            this.state = "win";
+            this.resultText.text = "关隘守住！";
+            this.resultText.visible = true;
+        }
+        const ratio = Math.max(0, this.fireHp / 100);
+        this.hpBarFill.graphics.clear();
+        this.hpBarFill.graphics.drawRect(0, 0, 216 * ratio, 10, ratio > 0.3 ? "#21edba" : "#ff4d3a");
+        this.hpBarFill.pos(((Laya.stage.width || 720) - 220) / 2 + 2, 110);
+    }
+}
+
+interface Enemy {
+    node: Laya.MeshSprite3D;
+    id: number;
+    type: "infantry" | "cavalry" | "wolf" | "boss";
+    hp: number;
+    speed: number;
+    radius: number;
+    attack: number;
+    coins: number;
+    flash: number;
+    color: number;
+}
+
+interface Arrow {
+    node: Laya.MeshSprite3D;
+    vx: number;
+    vz: number;
+    life: number;
+    pierce: number;
+    explode: boolean;
+    damage: number;
+    hitIds: number[];
+}
+
+interface UpgradeChoice {
+    id: string;
+    name: string;
+    desc: string;
+}
+
+interface UpgradeCard {
+    sprite: Laya.Sprite;
+    title: Laya.Text;
+    desc: Laya.Text;
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    visible: boolean;
+}
