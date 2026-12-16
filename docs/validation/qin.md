@@ -66,3 +66,45 @@ node tools/playwright-smoke.mjs artifacts/qin/web --qin   # 自动注入 ?quick=
 - 升级面板弹出节奏（4 杀一次是否过快）、三选一读图成本。
 - 穿透链式贯穿 / 爆裂溅射 / 连弩多箭的打击感与画面负担。
 - 骑兵与巨狼的速度差是否带来新的拦截决策。
+
+## 美术 v3 · 卡通低多边形落地
+
+2026-12-16。用户反馈「还是 demo 的球，不是卡通低多边形画面」，本轮把灰盒占位几何体全部替换为真实低多边形模型，并修复镜头与两处 UI 渲染缺陷。
+
+### 建模（Blender bpy → GLB → LayaAir 自动导入）
+
+`tools/qin/build-models.py` 使用 `$HOME/.local/share/game-blender/venv` 的 Blender 4.5.17 生成 12 个原创低多边形 GLB（`tools/qin/assets/`，平面着色、按材质合并、sRGB 转线性配色）：
+
+- 角色：`player`（秦弩手：铁甲/红袍/铜冠）、`crossbow`（秦弩：弩臂+弦+弩矢）
+- 敌人：`infantry`（六国步兵：矛+盾+盔）、`cavalry`（骑兵：战马+骑手+长枪）、`wolf`（巨狼：灰毛+红眼+獠牙）、`boss`（六国大将：重甲+双角盔+战钺+披风）
+- 场景：`beacon`（烽火台：阶梯石座+铜火盆）、`tower`（箭楼：石台+木廊+攒尖顶）、`rampart`（长城垛口 4 单位段）、`banner`（秦旗：黑旗+铜纹+红边）、`mountain`（远山）、`arrow`（弩矢）
+
+`tools/qin/build.mjs` 把 GLB 复制进临时工程 `assets/resources/`，LayaAir CLI 构建时自动导入为 `resources/<name>@0.lh`（Web 与微信产物一致）；`Main.ts` 运行时用 `Laya.loader.load("resources/<name>@0.lh", HIERARCHY)` 取 Prefab 实例化，加载失败时保留灰盒几何体兜底。
+
+### 场景与镜头修正
+
+- 修复镜头反向 bug：原相机在 z=-9 朝 -Z 看，玩家（z=-3）与烽火台（z=0）实际在相机身后，画面只看到空地与远景球。现相机 `(0,12,7)` 俯角 38.7°，正对关外：底部烽火台、中部石台/玩家、箭楼与垛口、土路战场、远山完整入画。
+- 竖屏布局重排：石质关隘平台（顶面 y=0）、中央烽火台、关门两侧箭楼（±4.7,-10）、前置垛口墙、左右与后侧垛口、四角秦旗（轻微摆动动画）、远山 7 座、木箱道具、土路连接关门与战场。
+- 敌人刷怪点拉近至 z=-24 / 侧翼 ±9（z=-16..-22），箭矢射程 1.0s，交战发生在画面中段；模型就绪前不刷怪（避免首帧兜底球）。
+- 玩家模型放大 1.2×、烽火台 0.8×，敌人类型缩放 1.0–1.15。
+
+### 顺手修复
+
+- 升级卡片隐藏只改了标记未改精灵（`card.sprite.visible`），导致点选后卡片残留——统一 `hideCards()`。
+- Laya 3 `Text.bgColor` 会导致文字不渲染（提示条与胜利横幅消失）——改为独立背景 Sprite。
+- 胜利/失败时隐藏升级面板并把结果横幅提到最上层。
+
+### 验证
+
+```bash
+"$HOME/.local/share/game-blender/venv/bin/python" tools/qin/build-models.py
+node tools/qin/build.mjs
+node tools/playwright-smoke.mjs artifacts/qin/web --qin
+```
+
+回归新增断言：12 个模型全部加载成功（`models.player/crossbow/infantry/cavalry/wolf/boss/beacon/tower/rampart/banner/mountain/arrow === true`）、胜利横幅 `ResultText.visible === true`；原有走位/金币/骑兵/升级/穿透/巨狼/Boss/种子复现断言全部通过。截图 `artifacts/qin/web/screenshots/01-start.png`、`03-battle.png`、`04-upgrade.png`、`05-after-upgrade.png`、`06-win.png` 已更新（无头环境缺中文字体显示方框，真机字体正常）。
+
+### 待真机确认
+
+- 低多边形模型观感、配色与体积比例；箭矢/敌人朝向是否正确。
+- 微信小游戏端加载 12 个 GLB 的耗时与帧率。

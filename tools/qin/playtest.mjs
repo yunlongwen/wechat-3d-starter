@@ -31,6 +31,11 @@ export async function playQin(page, directory) {
     // 入口 URL 已由 harness 注入 ?quick=1&seed=42，全程种子可复现
     await wait(() => window.Laya.stage.getChildByName("Scene3D")?.getChildByName("Player") != null);
     await wait(() => window.__qinDebug?.() != null);
+    await wait(() => window.__qinDebug?.().models?.ready === true, 30000);
+    const models = (await debug()).models;
+    for (const name of ["player", "crossbow", "infantry", "cavalry", "wolf", "boss", "beacon", "tower", "rampart", "banner", "mountain", "arrow"]) {
+        assert.equal(models[name], true, `model ${name} should be loaded`);
+    }
 
     // 1) 初始状态
     let state = await debug();
@@ -69,6 +74,7 @@ export async function playQin(page, directory) {
     await wait(() => window.__qinDebug?.().state === "upgrade", 60000);
     state = await debug();
     assert.equal(state.upgradeChoices.length, 3, "three choices must be offered");
+    await page.waitForTimeout(200);
     await screenshot("04-upgrade");
 
     // 6) 点击卡片生效
@@ -86,6 +92,7 @@ export async function playQin(page, directory) {
     await wait(() => window.__qinDebug?.().state === "play", 15000);
     state = await debug();
     assert.ok(state.upgradesTaken.includes(preferred.id), `upgrade ${preferred.id} should be taken`);
+    await page.waitForTimeout(200);
     await screenshot("05-after-upgrade");
 
     // 战斗期辅助：等待条件，期间自动点掉后续升级面板
@@ -128,6 +135,9 @@ export async function playQin(page, directory) {
     await battleUntil(d => d.state === "win");
     const result = await page.evaluate(() => window.Laya.stage.getChildByName("ResultText")?.text);
     assert.equal(result, "关隘守住！");
+    const resultVisible = await page.evaluate(() => window.Laya.stage.getChildByName("ResultText")?.visible);
+    assert.equal(resultVisible, true, "result banner should be visible on win");
+    await page.waitForTimeout(250);
     await screenshot("06-win");
 
     // 10) 种子可复现：同 seed 重载一致，不同 seed 不同（仅读取调试数据，不注入触摸）

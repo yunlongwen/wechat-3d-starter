@@ -13,6 +13,10 @@ try {
         cpSync(path.join(root, "client", entry), path.join(project, entry), { recursive: true });
     }
     cpSync(path.join(import.meta.dirname, "Main.ts"), path.join(project, "src", "Main.ts"));
+    mkdirSync(path.join(project, "assets/resources"), { recursive: true });
+    for (const model of ["player", "crossbow", "infantry", "cavalry", "wolf", "boss", "beacon", "tower", "rampart", "banner", "mountain", "arrow"]) {
+        cpSync(path.join(import.meta.dirname, "assets", `${model}.glb`), path.join(project, "assets/resources", `${model}.glb`));
+    }
     mkdirSync(path.join(project, "local"));
     for (const [platform, folder] of [["web", "web"], ["wxgame", "wechat"]]) {
         const destination = path.join(output, folder);

@@ -1,24 +1,37 @@
 const { regClass, Vector3, Color, PrimitiveMesh } = Laya;
 
+const MODEL_NAMES = [
+    "player", "crossbow", "infantry", "cavalry", "wolf", "boss",
+    "beacon", "tower", "rampart", "banner", "mountain", "arrow"
+] as const;
+
+type ModelName = typeof MODEL_NAMES[number];
+type EnemyType = "infantry" | "cavalry" | "wolf" | "boss";
+
 @regClass()
 export class Main extends Laya.Script {
     private scene: Laya.Scene3D;
     private camera: Laya.Camera;
-    private player: Laya.MeshSprite3D;
-    private fireBase: Laya.MeshSprite3D;
-    private fireFlame: Laya.MeshSprite3D;
-    private crossbow: Laya.MeshSprite3D;
+    private player: Laya.Sprite3D;
+    private fireBase: Laya.Sprite3D;
+    private fireFlame: Laya.Sprite3D;
+    private crossbow: Laya.Sprite3D;
     private enemies: Enemy[] = [];
     private arrows: Arrow[] = [];
     private sparks: Laya.MeshSprite3D[] = [];
+    private banners: Laya.Sprite3D[] = [];
     private hpBarFill: Laya.Sprite;
     private waveText: Laya.Text;
     private coinText: Laya.Text;
     private hintText: Laya.Text;
+    private hintBg: Laya.Sprite;
     private resultText: Laya.Text;
+    private resultBg: Laya.Sprite;
     private cards: UpgradeCard[] = [];
     private upgradeChoices: UpgradeChoice[] = [];
     private upgradesTaken: string[] = [];
+    private prefabs: Partial<Record<ModelName, Laya.Prefab>> = {};
+    private modelsLoaded: Record<string, boolean> = { ready: false };
     private finger: number | null = null;
     private origin = { x: 0, y: 0 };
     private startWorld = { x: 0, z: -3 };
@@ -57,11 +70,17 @@ export class Main extends Laya.Script {
         this.rndState = this.seed >>> 0;
         for (let index = 0; index < 5; index++) this.rndPreview.push(this.rnd());
         this.scene = Laya.stage.getChildByName("Scene3D") as Laya.Scene3D;
-        this.scene.ambientColor = new Color(0.7, 0.72, 0.7, 1);
+        this.scene.ambientColor = new Color(0.72, 0.72, 0.7, 1);
         this.camera = this.scene.getChildByName("Main Camera") as Laya.Camera;
-        this.camera.clearColor = new Color(0.66, 0.8, 0.92, 1);
-        this.camera.transform.position = new Vector3(0, 15, -9);
-        this.camera.transform.rotationEuler = new Vector3(-57, 0, 0);
+        this.camera.clearColor = new Color(0.64, 0.78, 0.9, 1);
+        this.camera.fieldOfView = 60;
+        this.camera.transform.position = new Vector3(0, 12, 7);
+        this.camera.transform.rotationEuler = new Vector3(-38.7, 0, 0);
+        try {
+            const lightNode = this.scene.getChildByName("Direction Light") as Laya.Sprite3D;
+            const lightComp = lightNode?.getComponent(Laya.DirectionLightCom) as any;
+            if (lightComp) lightComp.color = new Color(0.85, 0.8, 0.72, 1);
+        } catch { /* 忽略 */ }
         this.buildMap();
         this.buildPlayer();
         this.buildSparks();
@@ -73,6 +92,7 @@ export class Main extends Laya.Script {
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.move);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.release);
         Laya.stage.on(Laya.Event.BLUR, this, this.pause);
+        this.loadModels();
         (globalThis as any).__qinDebug = () => ({
             state: this.state,
             seed: this.seed,
@@ -99,7 +119,8 @@ export class Main extends Laya.Script {
             statCrits: this.statCrits,
             pierceLevel: this.pierce,
             totalArrowHits: this.totalArrowHits,
-            maxArrowHits: this.arrows.reduce((max, arrow) => Math.max(max, arrow.hitIds.length), 0)
+            maxArrowHits: this.arrows.reduce((max, arrow) => Math.max(max, arrow.hitIds.length), 0),
+            models: { ...this.modelsLoaded }
         });
     }
 
@@ -118,11 +139,16 @@ export class Main extends Laya.Script {
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     }
 
-    private mesh(shape: Laya.Mesh, tint: number, x: number, y: number, z: number, scale = 1): Laya.MeshSprite3D {
+    private meshNode(shape: Laya.Mesh, tint: number): Laya.MeshSprite3D {
         const node = new Laya.MeshSprite3D(shape);
         const material = new Laya.BlinnPhongMaterial();
         material.albedoColor = new Color((tint >> 16) / 255, ((tint >> 8) & 255) / 255, (tint & 255) / 255, 1);
         node.meshRenderer.sharedMaterial = material;
+        return node;
+    }
+
+    private mesh(shape: Laya.Mesh, tint: number, x: number, y: number, z: number, scale = 1): Laya.MeshSprite3D {
+        const node = this.meshNode(shape, tint);
         node.transform.localPosition = new Vector3(x, y, z);
         node.transform.localScale = new Vector3(scale, scale, scale);
         this.scene.addChild(node);
@@ -140,21 +166,29 @@ export class Main extends Laya.Script {
     }
 
     private buildMap(): void {
-        this.box(30, 0.2, 44, 0x7d9a5e, 0, -0.1, -18);
-        for (let index = -12; index <= 12; index += 6) {
-            this.box(0.4, 2.6, 30, 0x5b6b52, index, 1.2, -26);
-        }
-        this.box(2.4, 3.4, 1.6, 0x4a5568, -5, 1.7, -1);
-        this.box(2.4, 3.4, 1.6, 0x4a5568, 5, 1.7, -1);
+        this.box(44, 0.2, 72, 0x55703f, 0, -0.22, -24);
+        this.box(5.4, 0.06, 24, 0x8f7c57, 0, -0.1, -21);
+        this.box(14.4, 0.3, 12, 0x7e848c, 0, -0.15, -4);
+        this.box(5.2, 0.04, 5.2, 0x6f757d, 0, 0.02, 0);
+        this.box(14.6, 0.12, 0.5, 0x5c6168, 0, 0.02, -9.9);
+        this.box(0.75, 0.75, 0.75, 0x6b4a2c, -5.4, 0.38, 1.1);
+        this.box(0.55, 0.55, 0.55, 0x7a5632, -4.8, 0.28, 1.35);
+        this.box(0.8, 0.65, 0.8, 0x6b4a2c, 5.3, 0.33, 1.2);
     }
 
     private buildPlayer(): void {
-        this.player = this.mesh(PrimitiveMesh.createSphere(0.5, 10, 14), 0xb5651d, 0, 0.5, -3);
-        this.player.name = "Player";
-        this.crossbow = this.mesh(PrimitiveMesh.createBox(0.16, 0.16, 0.8), 0x3a2a18, 0, 0.4, -3.36);
-        this.crossbow.name = "Crossbow";
-        this.player.addChild(this.crossbow);
-        this.crossbow.transform.localPosition = new Vector3(0, 0, -0.36);
+        const root = new Laya.Sprite3D();
+        root.name = "Player";
+        root.transform.position = new Vector3(0, 0, -3);
+        this.scene.addChild(root);
+        const body = this.meshNode(PrimitiveMesh.createSphere(0.5, 10, 14), 0xb5651d);
+        body.transform.localPosition = new Vector3(0, 0.5, 0);
+        root.addChild(body);
+        const bow = this.meshNode(PrimitiveMesh.createBox(0.16, 0.16, 0.8), 0x3a2a18);
+        bow.transform.localPosition = new Vector3(0, 0.42, -0.36);
+        root.addChild(bow);
+        this.player = root;
+        this.crossbow = bow;
     }
 
     private buildSparks(): void {
@@ -166,13 +200,25 @@ export class Main extends Laya.Script {
     }
 
     private buildFire(): void {
-        this.fireBase = this.box(2.6, 2.2, 2.6, 0x6b7280, 0, 1.1, 0);
+        this.fireBase = this.box(2.2, 1.8, 2.2, 0x6b7280, 0, 0.9, 0);
         this.fireBase.name = "FireBase";
-        this.fireFlame = this.mesh(PrimitiveMesh.createSphere(0.7, 8, 10), 0xff8c1a, 0, 2.6, 0);
+        this.fireFlame = new Laya.Sprite3D();
         this.fireFlame.name = "FireFlame";
+        this.fireFlame.transform.position = new Vector3(0, 1.62, 0);
+        this.scene.addChild(this.fireFlame);
+        const outer = this.meshNode(PrimitiveMesh.createCone(0.5, 1.2, 6), 0xff5a1a);
+        outer.transform.localPosition = new Vector3(0, 0.6, 0);
+        this.fireFlame.addChild(outer);
+        const mid = this.meshNode(PrimitiveMesh.createCone(0.34, 0.95, 6), 0xff9a2e);
+        mid.transform.localPosition = new Vector3(0.06, 0.5, 0.02);
+        this.fireFlame.addChild(mid);
+        const inner = this.meshNode(PrimitiveMesh.createCone(0.2, 0.62, 6), 0xffe08a);
+        inner.transform.localPosition = new Vector3(0, 0.36, 0);
+        this.fireFlame.addChild(inner);
     }
 
     private buildArrows(): void {
+        this.arrows = [];
         for (let index = 0; index < 40; index++) {
             const node = this.mesh(PrimitiveMesh.createCylinder(0.05, 0.7, 6), 0xf2c94c, 0, 0.5, 0);
             node.active = false;
@@ -180,8 +226,139 @@ export class Main extends Laya.Script {
         }
     }
 
+    private async loadModels(): Promise<void> {
+        await Promise.all(MODEL_NAMES.map(async (name) => {
+            try {
+                this.prefabs[name] = await Laya.loader.load(`resources/${name}@0.lh`, Laya.Loader.HIERARCHY) as Laya.Prefab;
+                this.modelsLoaded[name] = true;
+            } catch { /* 保留灰盒几何体 */ }
+        }));
+        this.applyModels();
+        this.modelsLoaded.ready = true;
+    }
+
+    private applyModels(): void {
+        const playerPrefab = this.prefabs["player"];
+        if (playerPrefab && this.player) {
+            const old = this.player;
+            const model = playerPrefab.create() as Laya.Sprite3D;
+            model.name = "Player";
+            model.transform.position = new Vector3(old.transform.position.x, 0, old.transform.position.z);
+            model.transform.localScale = new Vector3(1.2, 1.2, 1.2);
+            this.scene.removeChild(old);
+            this.scene.addChild(model);
+            this.player = model;
+            const crossbowPrefab = this.prefabs["crossbow"];
+            if (crossbowPrefab) {
+                const bow = crossbowPrefab.create() as Laya.Sprite3D;
+                bow.name = "Crossbow";
+                bow.transform.localPosition = new Vector3(0.3, 1.06, -0.34);
+                bow.transform.localScale = new Vector3(0.8, 0.8, 0.8);
+                model.addChild(bow);
+                this.crossbow = bow;
+            } else {
+                const bow = this.meshNode(PrimitiveMesh.createBox(0.16, 0.16, 0.8), 0x3a2a18);
+                bow.transform.localPosition = new Vector3(0, 1.06, -0.34);
+                model.addChild(bow);
+                this.crossbow = bow;
+            }
+        }
+        const beaconPrefab = this.prefabs["beacon"];
+        if (beaconPrefab && this.fireBase) {
+            const old = this.fireBase;
+            const model = beaconPrefab.create() as Laya.Sprite3D;
+            model.name = "FireBase";
+            model.transform.position = new Vector3(0, 0, 0);
+            model.transform.localScale = new Vector3(0.8, 0.8, 0.8);
+            this.scene.removeChild(old);
+            this.scene.addChild(model);
+            this.fireBase = model;
+        }
+        const arrowPrefab = this.prefabs["arrow"];
+        if (arrowPrefab) {
+            for (const item of this.arrows) this.scene.removeChild(item.node);
+            this.arrows = [];
+            for (let index = 0; index < 40; index++) {
+                const node = arrowPrefab.create() as Laya.Sprite3D;
+                node.name = "Arrow";
+                node.active = false;
+                node.transform.localScale = new Vector3(0.85, 0.85, 0.85);
+                this.scene.addChild(node);
+                this.arrows.push({ node, vx: 0, vz: 0, life: 0, pierce: 0, explode: false, damage: 1, hitIds: [] });
+            }
+        }
+        this.buildStructures();
+    }
+
+    private buildStructures(): void {
+        const tower = this.prefabs["tower"];
+        if (tower) {
+            for (const x of [-4.7, 4.7]) {
+                const node = tower.create() as Laya.Sprite3D;
+                node.name = "Tower";
+                node.transform.position = new Vector3(x, 0, -10);
+                this.scene.addChild(node);
+            }
+        } else {
+            this.box(1.9, 2.6, 1.9, 0x54585f, -4.7, 1.3, -10);
+            this.box(1.9, 2.6, 1.9, 0x54585f, 4.7, 1.3, -10);
+        }
+        const rampart = this.prefabs["rampart"];
+        if (rampart) {
+            const wall = (x: number, z: number, rotY: number) => {
+                const node = rampart.create() as Laya.Sprite3D;
+                node.name = "Rampart";
+                node.transform.position = new Vector3(x, 0, z);
+                node.transform.rotationEuler = new Vector3(0, rotY, 0);
+                this.scene.addChild(node);
+            };
+            wall(-5.4, -10, 0);
+            wall(5.4, -10, 0);
+            for (const z of [-8, -4, 0]) {
+                wall(-7.0, z, 90);
+                wall(7.0, z, 90);
+            }
+            for (const x of [-6, -2, 2, 6]) wall(x, 2.4, 0);
+        } else {
+            this.box(14.4, 1.1, 0.5, 0x8b9097, 0, 0.55, -10);
+            this.box(0.5, 1.1, 15.6, 0x8b9097, -7.0, 0.55, -2.2);
+            this.box(0.5, 1.1, 15.6, 0x8b9097, 7.0, 0.55, -2.2);
+        }
+        const banner = this.prefabs["banner"];
+        if (banner) {
+            for (const [x, z] of [[-5.2, -8.2], [5.2, -8.2], [-4.4, 0.6], [4.4, 0.6]]) {
+                const node = banner.create() as Laya.Sprite3D;
+                node.name = "Banner";
+                node.transform.position = new Vector3(x, 0, z);
+                node.transform.localScale = new Vector3(0.85, 0.85, 0.85);
+                this.scene.addChild(node);
+                this.banners.push(node);
+            }
+        }
+        const mountain = this.prefabs["mountain"];
+        if (mountain) {
+            const specs = [
+                [-16, -46, 13, 8], [-8, -44, 9, 6], [0, -48, 12, 7],
+                [9, -45, 10, 7], [17, -47, 14, 8], [-23, -40, 8, 6], [23, -40, 9, 6]
+            ];
+            for (const [x, z, h, w] of specs) {
+                const node = mountain.create() as Laya.Sprite3D;
+                node.name = "Mountain";
+                node.transform.position = new Vector3(x, -0.1, z);
+                node.transform.localScale = new Vector3(w, h, w);
+                node.transform.rotationEuler = new Vector3(0, ((x * 37) % 360 + 360) % 360, 0);
+                this.scene.addChild(node);
+            }
+        }
+    }
+
     private buildText(): void {
         const width = Laya.stage.width || 720;
+        const hintBg = new Laya.Sprite();
+        hintBg.name = "HintBg";
+        hintBg.graphics.drawRect(0, 0, width, 38, "rgba(30, 40, 30, 0.55)");
+        hintBg.pos(0, 58);
+        Laya.stage.addChild(hintBg);
         this.hintText = new Laya.Text();
         this.hintText.name = "HintText";
         this.hintText.text = "拖动走位 · 自动射箭 · 守住烽火";
@@ -189,11 +366,11 @@ export class Main extends Laya.Script {
         this.hintText.color = "#ffffff";
         this.hintText.stroke = 2;
         this.hintText.strokeColor = "#3a2a18";
-        this.hintText.bgColor = "rgba(30, 40, 30, 0.55)";
         this.hintText.align = "center";
         this.hintText.width = width;
         this.hintText.pos(0, 60);
         Laya.stage.addChild(this.hintText);
+        this.hintBg = hintBg;
 
         const bar = new Laya.Sprite();
         bar.name = "FireBar";
@@ -227,13 +404,18 @@ export class Main extends Laya.Script {
         this.coinText.pos(width - 128, 136);
         Laya.stage.addChild(this.coinText);
 
+        this.resultBg = new Laya.Sprite();
+        this.resultBg.name = "ResultBg";
+        this.resultBg.graphics.drawRect(0, 0, width, 58, "rgba(30, 40, 30, 0.72)");
+        this.resultBg.pos(0, 320);
+        this.resultBg.visible = false;
+        Laya.stage.addChild(this.resultBg);
         this.resultText = new Laya.Text();
         this.resultText.name = "ResultText";
         this.resultText.fontSize = 40;
         this.resultText.color = "#ffd166";
         this.resultText.stroke = 3;
         this.resultText.strokeColor = "#3a2a18";
-        this.resultText.bgColor = "rgba(30, 40, 30, 0.6)";
         this.resultText.align = "center";
         this.resultText.width = width;
         this.resultText.pos(0, 320);
@@ -245,10 +427,10 @@ export class Main extends Laya.Script {
         const sprite = new Laya.Sprite();
         sprite.name = "UpgradeCard";
         sprite.size(200, 150);
-        sprite.graphics.drawRect(0, 0, 200, 150, "rgba(24, 34, 28, 0.94)", "#ffd166", 2);
+        sprite.graphics.drawRect(0, 0, 200, 150, "rgba(20, 18, 14, 0.94)", "#c9973a", 2);
         const title = new Laya.Text();
         title.fontSize = 24;
-        title.color = "#ffd166";
+        title.color = "#f0c869";
         title.stroke = 1;
         title.strokeColor = "#3a2a18";
         title.align = "center";
@@ -257,7 +439,7 @@ export class Main extends Laya.Script {
         sprite.addChild(title);
         const desc = new Laya.Text();
         desc.fontSize = 15;
-        desc.color = "#cfd8c3";
+        desc.color = "#e0d6c2";
         desc.align = "center";
         desc.width = 190;
         desc.wordWrap = true;
@@ -282,7 +464,7 @@ export class Main extends Laya.Script {
         this.spawnedInWave++;
         const boss = this.wave === 3 && this.spawnQueue === 1;
         const roll = this.rnd();
-        let type: "infantry" | "cavalry" | "wolf" | "boss";
+        let type: EnemyType;
         if (boss) { type = "boss"; this.bossSpawned = true; }
         else if (this.wave === 1) type = "infantry";
         else if (this.wave === 2) type = this.spawnedInWave <= 2
@@ -293,25 +475,41 @@ export class Main extends Laya.Script {
                 : this.spawnedInWave === 3 ? "wolf"
                     : roll < 0.4 ? "infantry" : roll < 0.7 ? "cavalry" : "wolf";
         else type = "infantry";
-        const table: Record<string, { hp: number; speed: number; radius: number; attack: number; tint: number; coins: number }> = {
+        const table: Record<EnemyType, { hp: number; speed: number; radius: number; attack: number; tint: number; coins: number }> = {
             infantry: { hp: 3, speed: 1.5, radius: 0.55, attack: 5, tint: 0xa33b2e, coins: 1 },
-            cavalry: { hp: 2, speed: 2.6, radius: 0.5, attack: 6, tint: 0x2e86ab, coins: 2 },
-            wolf: { hp: 2, speed: 2.2, radius: 0.45, attack: 6, tint: 0x8d99ae, coins: 2 },
-            boss: { hp: 14, speed: 0.9, radius: 1.15, attack: 9, tint: 0x8b1a1a, coins: 25 }
+            cavalry: { hp: 2, speed: 2.6, radius: 0.6, attack: 6, tint: 0x2e86ab, coins: 2 },
+            wolf: { hp: 2, speed: 2.2, radius: 0.6, attack: 6, tint: 0x8d99ae, coins: 2 },
+            boss: { hp: 14, speed: 0.9, radius: 1.1, attack: 9, tint: 0x8b1a1a, coins: 25 }
         };
         const entry = table[type];
         const spawnRoll = this.rnd();
         const spawn = spawnRoll < 0.55
-            ? { x: (this.rnd() - 0.5) * 14, z: -36 }
+            ? { x: (this.rnd() - 0.5) * 12, z: -24 }
             : spawnRoll < 0.775
-                ? { x: -14.5, z: -26 - this.rnd() * 8 }
-                : { x: 14.5, z: -26 - this.rnd() * 8 };
-        const node = this.mesh(PrimitiveMesh.createSphere(entry.radius, 8, 10), entry.tint, spawn.x, entry.radius, spawn.z);
-        node.name = "Enemy";
+                ? { x: -9.0, z: -16 - this.rnd() * 6 }
+                : { x: 9.0, z: -16 - this.rnd() * 6 };
+        const prefab = this.prefabs[type];
+        let node: Laya.Sprite3D;
+        let yBase: number;
+        if (prefab) {
+            node = prefab.create() as Laya.Sprite3D;
+            node.name = "Enemy";
+            node.transform.rotationEuler = new Vector3(0, 180, 0);
+            node.transform.position = new Vector3(spawn.x, 0, spawn.z);
+            this.scene.addChild(node);
+            yBase = 0;
+        } else {
+            node = this.mesh(PrimitiveMesh.createSphere(entry.radius, 8, 10), entry.tint, spawn.x, entry.radius, spawn.z);
+            node.name = "Enemy";
+            yBase = entry.radius;
+        }
+        const typeScale: Record<EnemyType, number> = { infantry: 1.15, cavalry: 1.0, wolf: 1.05, boss: 1.0 };
+        const scale = typeScale[type];
+        node.transform.localScale = new Vector3(scale, scale, scale);
         this.enemySeq++;
         this.enemies.push({
             node, id: this.enemySeq, type, hp: entry.hp, speed: entry.speed,
-            radius: entry.radius, attack: entry.attack, coins: entry.coins, flash: 0, color: entry.tint
+            radius: entry.radius, attack: entry.attack, coins: entry.coins, flash: 0, color: entry.tint, yBase, scale
         });
     }
 
@@ -354,7 +552,7 @@ export class Main extends Laya.Script {
             card.visible = true;
             card.sprite.size(cardWidth, cardHeight);
             card.sprite.graphics.clear();
-            card.sprite.graphics.drawRect(0, 0, cardWidth, cardHeight, "rgba(24, 34, 28, 0.94)", "#ffd166", 2);
+            card.sprite.graphics.drawRect(0, 0, cardWidth, cardHeight, "rgba(20, 18, 14, 0.94)", "#c9973a", 2);
             card.sprite.pos(card.x, card.y);
             card.sprite.visible = true;
             card.title.text = choice.name;
@@ -363,6 +561,13 @@ export class Main extends Laya.Script {
             card.desc.width = cardWidth - 10;
         }
         this.state = "upgrade";
+    }
+
+    private hideCards(): void {
+        for (const item of this.cards) {
+            item.visible = false;
+            item.sprite.visible = false;
+        }
     }
 
     private applyUpgrade(card: UpgradeCard): void {
@@ -375,7 +580,7 @@ export class Main extends Laya.Script {
             case "multi": this.multi++; break;
             case "crit": this.critChance = Math.min(0.75, this.critChance + 0.25); break;
         }
-        for (const item of this.cards) item.visible = false;
+        this.hideCards();
         this.state = "play";
     }
 
@@ -400,15 +605,15 @@ export class Main extends Laya.Script {
             const angle = shots === 1 ? baseAngle : baseAngle + (index / (shots - 1) - 0.5) * spread;
             fired++;
             arrow.node.active = true;
-            arrow.node.transform.position = new Vector3(from.x, 0.55, from.z);
+            arrow.node.transform.position = new Vector3(from.x, 1.05, from.z);
             arrow.vx = Math.sin(angle) * 20;
             arrow.vz = Math.cos(angle) * 20;
-            arrow.life = 1.3;
+            arrow.life = 1.0;
             arrow.pierce = this.pierce;
             arrow.explode = this.boom > 0;
             arrow.damage = 1;
             arrow.hitIds = [];
-            arrow.node.transform.rotationEuler = new Vector3(0, angle * 57.3, 0);
+            arrow.node.transform.rotationEuler = new Vector3(0, Math.atan2(-arrow.vx, -arrow.vz) * 57.3, 0);
         }
         this.lastShotCount = fired;
         this.shotStats.shots++;
@@ -436,6 +641,7 @@ export class Main extends Laya.Script {
         this.startWorld.z = this.player.transform.position.z;
         this.moveTarget = { x: this.startWorld.x, z: this.startWorld.z };
         this.hintText.visible = false;
+        this.hintBg.visible = false;
     }
 
     private move(event: Laya.Event): void {
@@ -459,6 +665,7 @@ export class Main extends Laya.Script {
         this.fireHp = 100;
         this.state = "play";
         this.resultText.visible = false;
+        this.resultBg.visible = false;
         this.coins = 0;
         this.kills = 0;
         this.killsSinceUpgrade = 0;
@@ -470,12 +677,14 @@ export class Main extends Laya.Script {
         this.shootInterval = 0.4;
         this.lastShotCount = 1;
         this.shotStats = { shots: 0, arrows: 0 };
+        this.bossSpawned = false;
         this.statPierceHits = 0;
         this.statBoomHits = 0;
         this.statCrits = 0;
+        this.totalArrowHits = 0;
         this.upgradesTaken = [];
-        for (const card of this.cards) card.visible = false;
-        this.player.transform.position = new Vector3(0, 0.5, -3);
+        this.hideCards();
+        this.player.transform.position = new Vector3(0, 0, -3);
         this.moveTarget = { x: 0, z: -3 };
         this.startWave(1);
     }
@@ -485,14 +694,17 @@ export class Main extends Laya.Script {
         const delta = Math.min(0.1, Laya.timer.delta / 1000);
         this.elapsed += delta;
         this.fireFlame.transform.localScale = new Vector3(1 + Math.sin(this.elapsed * 7) * 0.12, 1 + Math.sin(this.elapsed * 9) * 0.15, 1);
+        for (let index = 0; index < this.banners.length; index++) {
+            this.banners[index].transform.rotationEuler = new Vector3(0, 0, Math.sin(this.elapsed * 1.8 + index * 1.7) * 4);
+        }
         this.coinText.text = `金币 ${this.coins}`;
         if (this.state !== "play") return;
         const position = this.player.transform.position;
         const target = this.moveTarget;
         position.x += Math.max(-12 * delta, Math.min(12 * delta, target.x - position.x));
         position.z += Math.max(-12 * delta, Math.min(12 * delta, target.z - position.z));
-        position.x = Math.max(-11, Math.min(11, position.x));
-        position.z = Math.max(-9, Math.min(1.5, position.z));
+        position.x = Math.max(-5.5, Math.min(5.5, position.x));
+        position.z = Math.max(-9, Math.min(0.6, position.z));
         let nearest: Enemy | null = null;
         let best = Infinity;
         for (const enemy of this.enemies) {
@@ -502,8 +714,8 @@ export class Main extends Laya.Script {
         }
         if (nearest) {
             this.crossbow.transform.rotationEuler = new Vector3(0,
-                Math.atan2(nearest.node.transform.position.x - position.x,
-                    nearest.node.transform.position.z - position.z) * 57.3, 0);
+                Math.atan2(-(nearest.node.transform.position.x - position.x),
+                    -(nearest.node.transform.position.z - position.z)) * 57.3, 0);
         }
         this.shootTimer -= delta;
         if (this.shootTimer <= 0) { this.shoot(); this.shootTimer = this.shootInterval; }
@@ -534,8 +746,8 @@ export class Main extends Laya.Script {
             if (this.rnd() < this.critChance) { damage *= 2; this.statCrits++; }
             hit.hp -= damage;
             hit.flash = 0.15;
-            hit.node.meshRenderer.sharedMaterial.albedoColor = new Color(1.2, 1.2, 1.2, 1);
-            hit.node.transform.position = new Vector3(hit.node.transform.position.x, hit.radius,
+            hit.node.transform.localScale = new Vector3(hit.scale * 1.15, hit.scale * 1.15, hit.scale * 1.15);
+            hit.node.transform.position = new Vector3(hit.node.transform.position.x, hit.yBase,
                 hit.node.transform.position.z + 0.35);
             const spark = this.sparks.find(item => !item.active);
             if (spark) {
@@ -554,7 +766,7 @@ export class Main extends Laya.Script {
                         other.node.transform.position.z - hit.node.transform.position.z) < 2.2) {
                         other.hp -= 2;
                         other.flash = 0.15;
-                        other.node.meshRenderer.sharedMaterial.albedoColor = new Color(1.2, 1.2, 1.2, 1);
+                        other.node.transform.localScale = new Vector3(other.scale * 1.15, other.scale * 1.15, other.scale * 1.15);
                         this.statBoomHits++;
                     }
                 }
@@ -570,7 +782,7 @@ export class Main extends Laya.Script {
                     arrow.vx = (nextPosition.x - arrowPosition2.x) / direction * 20;
                     arrow.vz = (nextPosition.z - arrowPosition2.z) / direction * 20;
                     arrow.life = Math.min(arrow.life, 0.9);
-                    arrow.node.transform.rotationEuler = new Vector3(0, Math.atan2(arrow.vx, arrow.vz) * 57.3, 0);
+                    arrow.node.transform.rotationEuler = new Vector3(0, Math.atan2(-arrow.vx, -arrow.vz) * 57.3, 0);
                 } else {
                     arrow.node.active = false;
                 }
@@ -590,7 +802,7 @@ export class Main extends Laya.Script {
                 this.openUpgrade();
             }
         }
-        if (this.spawnQueue > 0) {
+        if (this.spawnQueue > 0 && this.modelsLoaded.ready) {
             this.spawnTimer -= delta;
             if (this.spawnTimer <= 0) { this.spawnEnemy(); this.spawnQueue--; this.spawnTimer = 0.6; }
         }
@@ -598,8 +810,7 @@ export class Main extends Laya.Script {
             if (enemy.flash > 0) {
                 enemy.flash -= delta;
                 if (enemy.flash <= 0) {
-                    enemy.node.meshRenderer.sharedMaterial.albedoColor = new Color(
-                        (enemy.color >> 16) / 255, ((enemy.color >> 8) & 255) / 255, (enemy.color & 255) / 255, 1);
+                    enemy.node.transform.localScale = new Vector3(enemy.scale, enemy.scale, enemy.scale);
                 }
             }
             const enemyPosition = enemy.node.transform.position;
@@ -615,14 +826,22 @@ export class Main extends Laya.Script {
         if (this.fireHp <= 0) {
             this.fireHp = 0;
             this.state = "lose";
+            this.hideCards();
             this.resultText.text = "关破…烽火熄灭了";
             this.resultText.visible = true;
+            this.resultBg.visible = true;
+            Laya.stage.addChild(this.resultBg);
+            Laya.stage.addChild(this.resultText);
         } else if (this.spawnQueue === 0 && this.enemies.length === 0 && this.wave < 3) {
             this.startWave(this.wave + 1);
         } else if (this.spawnQueue === 0 && this.enemies.length === 0 && this.wave === 3) {
             this.state = "win";
+            this.hideCards();
             this.resultText.text = "关隘守住！";
             this.resultText.visible = true;
+            this.resultBg.visible = true;
+            Laya.stage.addChild(this.resultBg);
+            Laya.stage.addChild(this.resultText);
         }
         const ratio = Math.max(0, this.fireHp / 100);
         this.hpBarFill.graphics.clear();
@@ -632,9 +851,9 @@ export class Main extends Laya.Script {
 }
 
 interface Enemy {
-    node: Laya.MeshSprite3D;
+    node: Laya.Sprite3D;
     id: number;
-    type: "infantry" | "cavalry" | "wolf" | "boss";
+    type: EnemyType;
     hp: number;
     speed: number;
     radius: number;
@@ -642,10 +861,12 @@ interface Enemy {
     coins: number;
     flash: number;
     color: number;
+    yBase: number;
+    scale: number;
 }
 
 interface Arrow {
-    node: Laya.MeshSprite3D;
+    node: Laya.Sprite3D;
     vx: number;
     vz: number;
     life: number;
