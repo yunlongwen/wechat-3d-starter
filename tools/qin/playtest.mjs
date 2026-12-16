@@ -33,7 +33,7 @@ export async function playQin(page, directory) {
     await wait(() => window.__qinDebug?.() != null);
     await wait(() => window.__qinDebug?.().models?.ready === true, 30000);
     const models = (await debug()).models;
-    for (const name of ["player", "crossbow", "infantry", "cavalry", "wolf", "boss", "beacon", "tower", "rampart", "banner", "mountain", "arrow"]) {
+    for (const name of ["player", "crossbow", "infantry", "cavalry", "wolf", "boss", "beacon", "tower", "rampart", "banner", "mountain", "arrow", "pine", "rock", "brazier"]) {
         assert.equal(models[name], true, `model ${name} should be loaded`);
     }
 
@@ -65,6 +65,11 @@ export async function playQin(page, directory) {
     await wait(() => window.Laya.stage.getChildByName("Scene3D")?.getChildByName("Enemy") != null);
     await screenshot("03-battle");
     await wait(() => (window.__qinDebug?.().coins ?? 0) > 0, 60000);
+    const shotOrigin = (await debug()).lastShotOrigin;
+    const playerNow = await position();
+    const muzzleDistance = Math.hypot(shotOrigin.x - playerNow.x, shotOrigin.z - playerNow.z);
+    assert.ok(muzzleDistance > 0.3 && muzzleDistance < 1.6,
+        `arrows must leave the crossbow muzzle, not the player center (got ${muzzleDistance.toFixed(2)})`);
 
     // 4) 第 2 波出现骑兵
     await wait(() => (window.__qinDebug?.().wave ?? 0) >= 2, 60000);
@@ -101,6 +106,8 @@ export async function playQin(page, directory) {
         let id = 10;
         while (Date.now() < deadline) {
             const current = await debug();
+            const stuck = current.enemies.find(enemy => enemy.blocked);
+            assert.equal(stuck, undefined, `enemy must not clip through buildings: ${JSON.stringify(stuck)}`);
             if (check(current)) return current;
             if (current.state === "upgrade") {
                 const panelCards = await page.evaluate(() => window.__qinDebug?.().cards ?? []);
