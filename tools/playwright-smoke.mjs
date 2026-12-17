@@ -104,8 +104,13 @@ try {
     await page.locator("#splash").waitFor({ state: "detached", timeout: 10000 });
     if (prototype) {
         if (process.argv.includes("--qin")) {
-            const { playQin } = await import("./qin/playtest.mjs");
-            await playQin(page, screenshotDirectory);
+            if (process.argv.includes("--raid-trials")) {
+                const { raidTrials } = await import("./qin/raid-trials.mjs");
+                await raidTrials(page, entry);
+            } else {
+                const { playQin } = await import("./qin/playtest.mjs");
+                await playQin(page, screenshotDirectory);
+            }
         } else {
             const { playBridge } = await import(process.argv.includes("--m7") ? "./m7/playtest.mjs" : "./m6/playtest.mjs");
             await playBridge(page, screenshotDirectory, playerPosition);

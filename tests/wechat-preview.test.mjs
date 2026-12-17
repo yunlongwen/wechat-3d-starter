@@ -21,6 +21,7 @@ test("preview rejects ambiguous builds before reading any settings", () => {
 test("preview reports all missing settings without loading CI", () => {
   rejectPreview({}, /WX_APPID.*WX_PRIVATE_KEY_PATH/);
   rejectPreview({}, /WX_APPID.*WX_PRIVATE_KEY_PATH/, ["--wood"]);
+  rejectPreview({}, /WX_APPID.*WX_PRIVATE_KEY_PATH/, ["--m6"]);
 });
 
 test("preview refuses an invalid AppID before accessing the key", () => {

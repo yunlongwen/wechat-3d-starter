@@ -52,9 +52,13 @@ PATH="$PWD/.venv/bin:$PATH" node tools/wechat-preview.mjs --wood
 
 在 M6 基础上加入远程贴图、四类音效、微信/Web 震动、开局提示与结果横幅，保留高低双路线核心循环。运行 `python3 -m http.server 8080 --bind 127.0.0.1 --directory artifacts/m7/web` 后浏览器打开 `http://127.0.0.1:8080/`；微信预览执行 `node tools/wechat-preview.mjs --m7`。素材程序化生成并托管在缤纷云 `m7/`。详见 [M7 验收记录](docs/validation/m7.md)。
 
-## QIN 秦弩守关灰盒
+## QIN 秦弩守关 v10
 
-正式游戏《秦弩守关》（战国·秦始皇幻想，3D 自动射箭构筑）灰盒 v2：单指拖动走位、自动射箭、升级三选一（穿透/散射/爆裂 + 疾射/连弩/会心）、骑兵/巨狼/Boss 与局内金币、烽火 HP、胜负与重试。运行 `python3 -m http.server 8080 --bind 127.0.0.1 --directory artifacts/qin/web` 后浏览器打开 `http://127.0.0.1:8080/?quick=1&seed=42`；微信预览执行 `node tools/wechat-preview.mjs --qin`。设计定稿见 [QIN 设计](docs/superpowers/specs/2026-12-16-qin-crossbow-design.md)，迭代记录见 [QIN 灰盒验证](docs/validation/qin.md)。
+红圈出现后横移闪避，在内圈收拢前让脚下中心离开外圈。弩手有 5 颗心，普通命中扣 1 颗，主将重击扣 2 颗。看到冒火的骑兵时移到同侧，赶在它抵达关口前截爆火罐。回撤期间停火。完整局三波共六次拦截机会。[玩法与验证记录](docs/validation/qin.md) · [缤纷云本机配置](docs/infrastructure.md#缤纷云开发配置)。
+
+每四杀三选一。核心升到三级并学会配套辅助后自动进化，普通局重开重新抽卡。配方和升级节奏见[四系弩术设计稿](docs/superpowers/specs/2026-12-17-qin-builds.md)。推荐用完整局 `?seed=42` 体验冰霜、疾射、冰霜、冰霜的进化路线，快速局只有三次选卡。
+
+运行 `node tools/qin/build.mjs` 构建双端，`node tools/playwright-smoke.mjs artifacts/qin/web --qin` 验证短局。使用 `node tools/playwright-smoke.mjs artifacts/qin/web --qin --raid-trials` 对照四种走位与四种目标构筑。微信预览前执行 `node tools/qin/sync-assets.mjs --prepare` 校验现有云端资源并准备主包，再运行 `node tools/wechat-preview.mjs --qin`。
 
 ## M1–M5 阶段快照
 

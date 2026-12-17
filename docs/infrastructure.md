@@ -62,8 +62,18 @@ WX_PRIVATE_KEY_PATH="$HOME/.config/game-wechat/private.${WX_APPID:?请先导出 
 ## 素材与凭据
 
 - 图片走 [Agent Plan Seedream Skill](https://skills.volces.com/skills/volcengine/agentplan)，需按需单独安装。验收时生成一张 1K PNG，压缩后的 `client/assets/resources/wood.jpg` 为 31,404 字节。开源版使用 [本地生成的示例图](../README.md)。参数复查使用 [M5 的离线命令](validation/m5-art.md)。视频、AFP 计价和实际扣减尚未核实。
-- [缤纷云 Skill](../.agents/skills/bitiful-assets/SKILL.md) 只维护 A、B 两张测试图。`--verify` 可匿名运行。仅执行写入时向同步进程提供 `BITIFUL_ACCESS_KEY_ID` 和 `BITIFUL_SECRET_ACCESS_KEY`。微信后台合法域名仍待独立核对。
+- 缤纷云的本机配置和用法见下方「缤纷云开发配置」。
 - 微信私钥和方舟密钥留在工作区外，文件权限 `600`。方舟密钥位于 `$HOME/.config/game-ark/agent-plan.key`，仅向生成进程提供 `ARK_API_KEY`。曾发在聊天中的密钥建议轮换。原稿、生成元数据和预览码留在 `artifacts/private/`，不要上传公开桶。
+
+## 缤纷云开发配置
+
+本机将游戏开发凭据保存在 `/root/.config/game-bitiful/credentials.json`，通用路径为 `$HOME/.config/game-bitiful/credentials.json`。这是仓库外的明文 JSON，目录权限 `700`，文件权限 `600`，由运行同步工具的用户持有。只记录两个字符串字段 `BITIFUL_ACCESS_KEY_ID` 和 `BITIFUL_SECRET_ACCESS_KEY`。不要把内容复制到仓库、客户端、日志或素材桶。
+
+`tools/bitiful-config.mjs` 由 M4、M7、秦弩守关的同步脚本共用。成对的同名环境变量优先，两项都未设置时自动读文件。只设置一项会报错。换机时需单独配置。轮换密钥时在本机同时更新两项并保持权限，下次运行即生效。
+
+- 桶 `wechat-game`，区域 `cn-east-1`，S3 端点 `https://s3.bitiful.net`。公开读取域名 `https://wechat-game.s3.bitiful.net`。
+- `node tools/assets-sync.mjs --verify` 匿名校验已有测试图，不检查写入权限。`node tools/qin/sync-assets.mjs` 仅列出本轮网格清单。
+- 需要同步时，在完整的双端构建后执行 `node tools/qin/sync-assets.mjs --apply`，仅向 `qin/meshes/` 新增内容哈希命名的网格，回读验证后准备微信主包。`--prepare` 仅验证现有远程文件并准备主包。独立本地预览可在新构建后使用 `node tools/qin/preview-local.mjs`。
 
 ## 仅本次 Codex 对话的自动压缩
 

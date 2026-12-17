@@ -9,12 +9,15 @@ description: Use when this project's WeChat mini game needs a private preview QR
 
 | 版本 | 构建目录 | 预览参数 | `artifacts/private/` 下的输出 |
 |---|---|---|---|
+| QIN 秦弩守关 | `artifacts/qin` | `--qin` | `preview-qin.png` |
+| M7 跃浪信使 | `artifacts/m7` | `--m7` | `preview-m7.png` |
+| M6 海上跳桥 | `artifacts/m6` | `--m6` | `preview-m6.png` |
 | M5 木纹货箱 | `artifacts/m5.0.2` | `--wood` | `preview-m5-wood.png` |
 | M5 初版货箱 | `artifacts/m5.0.1` | `--crate` | `preview-m5.png` |
 | M4 远程贴图 | `artifacts/m4.0.2` | `--remote` | `preview-m4.png` |
 | M3 本地交互 | `artifacts/m2.0.4` | 留空 | `preview.png` |
 
-1. 对 M5 木纹货箱运行以下检查。旧版按对应目录调整，初版货箱去掉 `--wood`，M4 只留 `--remote`，M3 去掉所有开关。若缺产物，参照 `docs/validation/m5-art.md` 构建当前版本，保留历史版本。
+1. M6 单独运行 `npm run --prefix tools m6`，通过后直接进入第 2 步，用 `--m6` 替换示例参数。对 M5 木纹货箱运行以下检查。旧版按对应目录调整，初版货箱去掉 `--wood`，M4 只留 `--remote`，M3 去掉所有开关。若缺产物，参照 `docs/validation/m5-art.md` 构建当前版本，保留历史版本。
 
 ```bash
 OUT="$PWD/artifacts/m5.0.2"

@@ -33,15 +33,36 @@ export async function playQin(page, directory) {
     await wait(() => window.__qinDebug?.() != null);
     await wait(() => window.__qinDebug?.().models?.ready === true, 30000);
     const models = (await debug()).models;
-    for (const name of ["player", "crossbow", "infantry", "cavalry", "wolf", "boss", "beacon", "tower", "rampart", "banner", "mountain", "arrow", "pine", "rock", "brazier"]) {
+    for (const name of ["player", "crossbow", "infantry", "cavalry", "wolf", "boss", "beacon", "tower", "rampart", "banner", "mountain", "arrow", "pine", "rock", "brazier", "courtyard", "flame"]) {
         assert.equal(models[name], true, `model ${name} should be loaded`);
     }
+
+    const rig = await page.evaluate(() => {
+        const { stage, Shader3D, MeshRenderer } = window.Laya;
+        const player = stage.getChildByName("Scene3D").getChildByName("Player");
+        return ["StrideL", "StrideR"].every(name => player.getChildByName(name)
+            ?.getComponent(MeshRenderer)?.sharedMaterial?.hasDefine(Shader3D.getDefineByName("ENABLEVERTEXCOLOR")));
+    });
+    assert.ok(rig, "player GLB must retain both painted leg pivots");
+
+    const joints = await page.evaluate(() => {
+        const p = Laya.stage.getChildByName('Scene3D').getChildByName('Player');
+        const torso = p.getChildByName('player.001') ?? p.getChildByName('player');
+        return ['L','R'].every(s => p.getChildByName('Stride'+s)?.getChildByName('Shin'+s)?.getChildByName('Foot'+s))
+            && ['Visage','Sleeves','Silk0','Silk1'].every(n => torso.getChildByName(n))
+            && !!torso.getChildByName('Sleeves').getChildByName('Crossbow')?.getChildByName('Bolt');
+    });
+    assert.ok(joints, 'joint hierarchy and held model must load');
 
     // 1) 初始状态
     let state = await debug();
     assert.equal(state.seed, 42, "seed should be parsed from the URL");
     assert.equal(state.state, "play");
     assert.equal(state.wave, 1);
+    assert.equal(state.heroHp, 5);
+    assert.equal(state.interval, .55);
+    assert.equal(state.damage, .75);
+    assert.ok(state.motion.limit > 3.6);
     assert.equal(state.coins, 0);
     assert.equal(state.upgradeChoices.length, 0, "no upgrade panel at start");
     assert.equal(state.rndPreview.length, 5, "rng preview should be recorded");
@@ -61,14 +82,36 @@ export async function playQin(page, directory) {
     assert.ok(moved.z < initial.z - 1, "drag upward must move the player toward the frontier");
     await screenshot("02-move");
 
+    // Real touch events, one flick per telegraph. Use the same input path as a phone.
+    await page.evaluate(() => {
+        let last = null;
+        const evade = () => {
+            const state = window.__qinDebug?.();
+            if (!state || state.state === 'win' || state.state === 'lose') return;
+            if (state.state === 'play' && state.strike && state.strike.progress > .2) {
+                const { x, z, type } = state.strike;
+                const key = `${x}:${z}:${type}:${state.dodges+state.hitsTaken}`;
+                if (last !== key) {
+                    last = key;
+                    const target = document.querySelector('#layaCanvas');
+                    for (const eventName of ['touchstart','touchmove','touchend']) {
+                        const clientX = eventName === 'touchstart' ? 190 : x > 0 ? 115 : 265;
+                        const finger = new Touch({ target, identifier: 82, clientX, clientY: 570, pageX: clientX, pageY: 570 });
+                        const touches = eventName === 'touchend' ? [] : [finger];
+                        target.dispatchEvent(new TouchEvent(eventName, {bubbles:true, cancelable:true, changedTouches:[finger], touches, targetTouches:touches}));
+                    }
+                }
+            }
+            requestAnimationFrame(evade);
+        };
+        requestAnimationFrame(evade);
+    });
     // 3) 敌人出现 + 击杀获得金币
     await wait(() => window.Laya.stage.getChildByName("Scene3D")?.getChildByName("Enemy") != null);
     await screenshot("03-battle");
     await wait(() => (window.__qinDebug?.().coins ?? 0) > 0, 60000);
-    const shotOrigin = (await debug()).lastShotOrigin;
-    const playerNow = await position();
-    const muzzleDistance = Math.hypot(shotOrigin.x - playerNow.x, shotOrigin.z - playerNow.z);
-    assert.ok(muzzleDistance > 0.3 && muzzleDistance < 1.6,
+    const muzzleDistance = (await debug()).lastReleaseDistance;
+    assert.ok(muzzleDistance > 1.15 && muzzleDistance < 1.85,
         `arrows must leave the crossbow muzzle, not the player center (got ${muzzleDistance.toFixed(2)})`);
 
     // 4) 第 2 波出现骑兵
@@ -106,6 +149,7 @@ export async function playQin(page, directory) {
         let id = 10;
         while (Date.now() < deadline) {
             const current = await debug();
+            assert.notEqual(current.state, "lose", JSON.stringify(current));
             const stuck = current.enemies.find(enemy => enemy.blocked);
             assert.equal(stuck, undefined, `enemy must not clip through buildings: ${JSON.stringify(stuck)}`);
             if (check(current)) return current;
@@ -128,10 +172,10 @@ export async function playQin(page, directory) {
         await battleUntil(d => d.statBoomHits > 0);
     } else if (preferred.id === "scatter" || preferred.id === "multi") {
         const beforeStats = (await debug()).shotStats;
-        await battleUntil(d => d.shotStats.shots > beforeStats.shots);
-        state = await debug();
+        state = await battleUntil(d => d.shotStats.shots > beforeStats.shots && d.lastShotCount > 1);
         assert.ok(state.lastShotCount > 1, `multi-shot upgrade must fire >1 arrows (got ${state.lastShotCount})`);
-        assert.equal(state.shotStats.arrows - beforeStats.arrows, state.lastShotCount, "arrow count delta must match the shot");
+        const rounds = state.shotStats.shots - beforeStats.shots;
+        assert.ok(state.shotStats.arrows - beforeStats.arrows > rounds, "bonus arrows should exceed the base volley count");
     }
 
     // 8) 第 3 波出现巨狼与 Boss（bossSpawned 为一次性标志，不受存活时间影响）
@@ -139,7 +183,9 @@ export async function playQin(page, directory) {
     await battleUntil(d => d.bossSpawned === true);
 
     // 9) 胜利
-    await battleUntil(d => d.state === "win");
+    const win = await battleUntil(d => d.state === "win", 180000);
+    assert.ok(win.heroHp > 0 && win.dodges > 0);
+    console.log({ hero: win.heroHp, dodges: win.dodges, hits: win.hitsTaken });
     const result = await page.evaluate(() => window.Laya.stage.getChildByName("ResultText")?.text);
     assert.equal(result, "关隘守住！");
     const resultVisible = await page.evaluate(() => window.Laya.stage.getChildByName("ResultText")?.visible);

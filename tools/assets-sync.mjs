@@ -1,3 +1,4 @@
+import { bitifulCredentials } from "./bitiful-config.mjs";
 import { createHash } from "node:crypto";
 import { PNG } from "pngjs";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
@@ -38,11 +39,9 @@ export async function sync(items, store) {
     return writes;
 }
 
-function createStore() {
-    const { BITIFUL_ACCESS_KEY_ID: accessKeyId, BITIFUL_SECRET_ACCESS_KEY: secretAccessKey } = process.env;
-    if (!accessKeyId || !secretAccessKey) throw new Error("缺少 BITIFUL_ACCESS_KEY_ID 或 BITIFUL_SECRET_ACCESS_KEY");
+export function createStore(contentType = "image/png") {
     const client = new S3Client({
-        region: "cn-east-1", endpoint: "https://s3.bitiful.net", credentials: { accessKeyId, secretAccessKey },
+        region: "cn-east-1", endpoint: "https://s3.bitiful.net", credentials: bitifulCredentials(),
         requestChecksumCalculation: "WHEN_REQUIRED", maxAttempts: 2
     });
     return {
@@ -57,7 +56,7 @@ function createStore() {
         },
         async create(key, body) {
             await client.send(new PutObjectCommand({
-                Bucket: bucket, Key: key, Body: body, ContentType: "image/png", IfNoneMatch: "*",
+                Bucket: bucket, Key: key, Body: body, ContentType: contentType, IfNoneMatch: "*",
                 CacheControl: "public, max-age=31536000, immutable"
             }));
         }
